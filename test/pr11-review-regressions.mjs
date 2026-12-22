@@ -766,6 +766,7 @@ export function registerPR11ReviewRegressions(h) {
     test('PR11 empty stopped configured scope survives reload before pending Apply',async()=>{
         let t=h.getTracker();
         const storage=file('empty-stopped-configured-storage');
+        fs.mkdirSync(storage);
         await t.dispose();
         t=new DiffTracker(Uri.file(storage));h.setTracker(t);
 
@@ -781,13 +782,84 @@ export function registerPR11ReviewRegressions(h) {
         await t.dispose();
         t=new DiffTracker(Uri.file(storage));h.setTracker(t);
         t.setPendingMonitoringScope(requested);
-        assert.equal(await t.restorePersistedState(),'incomplete',
-            'configured effective scope must keep an otherwise empty stopped V4 session durable and paused');
+        assert.equal(await t.restorePersistedState(),'restored');
+        assert.equal(t.getBaselineState(),'idle');
+        assert.equal(t.snapshotInitialized,false);
+        assert.equal(t.getPersistenceIssue(),undefined);
         assert.equal(t.getEffectiveMonitoringScope().kind,'configured');
         assert.equal(t.getEffectiveMonitoringScope().scopeRevision,effective.scopeRevision,
             'reload must preserve the old effective scope rather than collapsing to the pending request');
         assert.notEqual(t.getEffectiveMonitoringScope().scopeRevision,requested.scopeRevision);
         assert.equal(t.getIsRecording(),false);
+    });
+
+    test('PR11 idle baseline restores the old default scope after an upgrade without claiming Ready',async()=>{
+        const storage=file('upgrade-default-scope');
+        fs.mkdirSync(storage);
+        const primary=path.join(storage,'session-state.json');
+        const effective=scope();
+        let t=new DiffTracker(Uri.file(storage));
+        try{
+            assert.equal((await t.applyConfiguredMonitoringScope(effective)).status,'applied');
+            await t.dispose();
+            const saved=JSON.parse(fs.readFileSync(primary,'utf8'));
+            // V5 used the same value for an unstarted scope and an interrupted scan.
+            delete saved.baselineStarted;
+            saved.baselineState='building';
+            fs.writeFileSync(primary,JSON.stringify(saved));
+            for(let reload=0;reload<2;reload++){
+                t=new DiffTracker(Uri.file(storage));
+                assert.equal(await t.restorePersistedState(),'restored');
+                assert.equal(t.getBaselineState(),'idle');
+                assert.equal(t.snapshotInitialized,false);
+                assert.equal(t.getIsRecording(),false);
+                assert.equal(t.getPersistenceIssue(),undefined);
+                assert.equal(t.getEffectiveMonitoringScope().scopeRevision,effective.scopeRevision);
+                await t.dispose();
+                assert.equal(JSON.parse(fs.readFileSync(primary,'utf8')).baselineStarted,false);
+            }
+        }finally{if(!t.disposed)await t.dispose();}
+    });
+
+    test('PR11 idle baseline never masks an interrupted scan stopped before its first snapshot',async()=>{
+        const storage=file('early-stop');
+        fs.mkdirSync(storage);
+        let t=new DiffTracker(Uri.file(storage));
+        try{
+            assert.equal((await t.applyConfiguredMonitoringScope(scope())).status,'applied');
+            assert.equal(t.startRecording(),true);
+            assert.equal(t.getBaselineState(),'building');
+            t.stopRecording();
+            await t.dispose();
+            const saved=JSON.parse(fs.readFileSync(path.join(storage,'session-state.json'),'utf8'));
+            assert.equal(saved.fileSnapshots.length,0);
+            assert.equal(saved.baselineStarted,true);
+            t=new DiffTracker(Uri.file(storage));
+            assert.equal(await t.restorePersistedState(),'incomplete');
+            assert.match(t.getPersistenceIssue(),/partial baseline scan/);
+        }finally{if(!t.disposed)await t.dispose();}
+    });
+
+    test('PR11 idle baseline never masks an old partial scan with a saved snapshot',async()=>{
+        const storage=file('partial-upgrade');
+        fs.mkdirSync(storage);
+        const primary=path.join(storage,'session-state.json');
+        const target=file('partial-upgrade.txt');
+        let t=new DiffTracker(Uri.file(storage));
+        try{
+            assert.equal((await t.applyConfiguredMonitoringScope(scope())).status,'applied');
+            await t.dispose();
+            const saved=JSON.parse(fs.readFileSync(primary,'utf8'));
+            delete saved.baselineStarted;
+            saved.baselineState='building';
+            saved.fileSnapshots=[[target,'original']];
+            saved.baselineExistingFiles=[target];
+            fs.writeFileSync(primary,JSON.stringify(saved));
+            t=new DiffTracker(Uri.file(storage));
+            assert.equal(await t.restorePersistedState(),'incomplete');
+            assert.equal(t.getOriginalContent(target),'original');
+            assert.match(t.getPersistenceIssue(),/partial baseline scan/);
+        }finally{if(!t.disposed)await t.dispose();}
     });
 
     test('PR11 explicit include enumeration prunes explicitly excluded directories',async()=>{
@@ -870,8 +942,9 @@ export function registerPR11ReviewRegressions(h) {
             assert.equal(t.baselineBuilding,false);assert.equal(t.scanCoverage,undefined);
             await t.flushPendingPersistence();await t.dispose();
             t=new DiffTracker(Uri.file(storage));h.setTracker(t);
-            assert.equal(await t.restorePersistedState(),priorBaseline?'restored':'incomplete',
+            assert.equal(await t.restorePersistedState(),'restored',
                 'configured effective scope keeps even an empty stopped session durable');
+            assert.equal(t.snapshotInitialized,priorBaseline);
             assert.equal(t.getOriginalContent(target),undefined);
             assert.equal(pending(target),undefined);
             if(!priorBaseline) assert.equal((await t.applyConfiguredMonitoringScope(requested)).status,'applied');

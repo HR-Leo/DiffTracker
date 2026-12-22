@@ -1,5 +1,6 @@
 import { localizeReason, t, tr } from './l10n';
 import * as fs from 'fs';
+import { ReviewComments } from './reviewComments';
 import { withReviewNavigation } from './reviewNavigation';
 import { displayFileName } from './utils/displayPath';
 import * as vscode from 'vscode';
@@ -114,6 +115,11 @@ export async function activate(context: vscode.ExtensionContext) {
         showCollapseAll: false
     });
     context.subscriptions.push(changesTreeView);
+
+    if (context.storageUri?.scheme === 'file' && vscode.workspace.isTrusted) {
+        const directory = vscode.Uri.joinPath(context.storageUri, 'review-comments');
+        context.subscriptions.push(new ReviewComments(directory.fsPath, diffTracker));
+    }
 
     // Register settings tree view
     context.subscriptions.push(

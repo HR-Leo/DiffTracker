@@ -1,0 +1,427 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { localizeReason, t, tr } from './l10n';
+import type { DiffTracker } from './diffTracker';
+import {
+    captureAnchor, documentDigest, locateAnchor, ReviewComment, ReviewCommentStore, sourcePath, Status, statuses
+} from './reviewCommentStore';
+
+const labels: Record<Status, string> = {
+    open: t('Open'), discuss: t('Discuss'), review: t('Review'), reopened: t('Reopened'), resolved: t('Resolved')
+};
+const icons: Record<Status, string> = {
+    open: 'comment', discuss: 'question', review: 'eye', reopened: 'issue-reopened', resolved: 'pass'
+};
+const roots = () => (vscode.workspace.workspaceFolders ?? [])
+    .filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').slice(0, 120);
+const authorName = (author: string) => author === 'user' ? t('You') : 'Agent';
+const conversation = (record: ReviewComment) => [
+    tr`Original selection (line ${record.anchor.startLine})` + '\n' + record.anchor.originalText,
+    ...record.messages.map(m => `${authorName(m.author)}\n${m.body}`)
+].join('\n\n');
+
+class CommentItem extends vscode.TreeItem {
+    constructor(readonly record: ReviewComment, detached: boolean) {
+        super(`${record.id}  ${oneLine(record.messages[0].body)}`);
+        this.id = record.id;
+        this.description = detached ? tr`${labels[record.status]} · Needs location` : labels[record.status];
+        this.iconPath = new vscode.ThemeIcon(detached ? 'warning' : icons[record.status]);
+        this.contextValue = record.status === 'resolved' ? 'reviewCommentResolved' : 'reviewComment';
+        this.tooltip = conversation(record);
+        this.command = { command: 'diffTracker.comments.open', title: t('Open Comment'), arguments: [this] };
+    }
+}
+
+class FileItem extends vscode.TreeItem {
+    constructor(file: string, readonly children: CommentItem[]) {
+        super(vscode.workspace.asRelativePath(vscode.Uri.file(file)), vscode.TreeItemCollapsibleState.Expanded);
+        this.id = file;
+        this.description = `${children.length}`;
+        this.iconPath = vscode.ThemeIcon.File;
+        this.resourceUri = vscode.Uri.file(file);
+    }
+}
+
+type Item = FileItem | CommentItem;
+type Target = CommentItem | vscode.CommentThread;
+
+export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Disposable {
+    private readonly change = new vscode.EventEmitter<void>();
+    readonly onDidChangeTreeData = this.change.event;
+    private readonly controller = vscode.comments.createCommentController('diffTracker.comments', 'Code Diff Tracker');
+    private readonly view = vscode.window.createTreeView('diffTracker.commentsView', {
+        treeDataProvider: this, showCollapseAll: true
+    });
+    private readonly threads = new Map<string, vscode.CommentThread>();
+    private readonly rendered = new Map<string, number>();
+    private readonly detached = new Set<string>();
+    private readonly subscriptions: vscode.Disposable[] = [this.controller, this.view, this.change];
+    private readonly store: ReviewCommentStore;
+    private records: ReviewComment[] = [];
+    private filter?: Status;
+    private watcher?: fs.FSWatcher;
+    private timer?: NodeJS.Timeout;
+    private readonly edits = new Map<vscode.TextDocument, NodeJS.Timeout>();
+    private pending = Promise.resolve();
+    private disposed = false;
+    private errors: string[] = [];
+
+    constructor(directory: string, private readonly tracker: DiffTracker) {
+        this.store = new ReviewCommentStore(directory, file => {
+            void vscode.window.showWarningMessage(
+                tr`The comment was updated, but agent reply ${file} arrived for the previous revision. The reply file was kept and not imported.`
+            );
+        });
+        const command = <T>(name: string, action: (arg: T) => Promise<unknown>) => {
+            this.subscriptions.push(vscode.commands.registerCommand(`diffTracker.comments.${name}`, async (arg: T) => {
+                try { await action(arg); } catch (error) { this.report(error); }
+            }));
+        };
+        command('add', () => this.add());
+        command('filter', () => this.pickFilter());
+        command('refresh', () => this.refresh());
+        command('copyInstructions', () => this.copyInstructions());
+        command('open', (item: CommentItem) => this.open(this.current(item)));
+        command('showDiff', async (item: CommentItem) => {
+            const { file, exists } = await this.checkedPath(this.current(item));
+            if (!exists && (!this.tracker.getTrackedChange(file)?.isDeleted ||
+                !this.tracker.getReviewToken(file))) {
+                throw new Error('No reviewable deleted-file changes are available.');
+            }
+            await vscode.commands.executeCommand('diffTracker.showWebviewDiff', file);
+        });
+        command('resolve', (item: Target) => this.save(this.store.setResolved(this.current(item), true)));
+        command('reopen', (item: Target) => this.save(this.store.setResolved(this.current(item), false)));
+        command('delete', async (item: Target) => {
+            const record = this.current(item);
+            if (!await this.confirmDelete(record) || this.disposed) { return; }
+            try {
+                await this.store.delete(record);
+            } finally {
+                await this.refresh();
+            }
+        });
+        command('submit', (reply: vscode.CommentReply) => this.save(this.store.reply(this.current(reply.thread), reply.text)));
+        command('reply', async (item: CommentItem) => {
+            const record = this.current(item);
+            const body = await this.input(tr`Reply to ${record.id} and send back to the agent`);
+            if (body) { await this.save(this.store.reply(record, body)); }
+        });
+        command('reattach', async (item: CommentItem) => {
+            const record = this.current(item);
+            const { document, anchor } = this.selection();
+            const version = document.version;
+            const { file, exists } = await this.checkedPath(record);
+            if (!exists || document.uri.fsPath !== file) {
+                throw new Error('Select text in the original file first.');
+            }
+            if (document.isClosed || document.version !== version) {
+                throw new Error('Text changed while adding a comment. Select it again.');
+            }
+            await this.save(this.store.reattach(record, anchor));
+        });
+        this.subscriptions.push(
+            vscode.workspace.onDidOpenTextDocument(doc => this.renderDocument(doc)),
+            vscode.workspace.onDidCloseTextDocument(doc => {
+                clearTimeout(this.edits.get(doc));
+                this.edits.delete(doc);
+                for (const [id, thread] of this.threads) {
+                    if (thread.uri.toString() === doc.uri.toString()) { this.removeThread(id); }
+                }
+            }),
+            vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+                if (!contentChanges.length || !this.hasComments(document)) { return; }
+                clearTimeout(this.edits.get(document));
+                this.edits.set(document, setTimeout(() => {
+                    this.edits.delete(document);
+                    this.renderDocument(document);
+                }, 250));
+            }),
+            vscode.workspace.onDidChangeWorkspaceFolders(() => this.schedule())
+        );
+        void this.refresh();
+    }
+
+    dispose() {
+        this.disposed = true;
+        this.watcher?.close();
+        clearTimeout(this.timer);
+        this.edits.forEach(timer => clearTimeout(timer));
+        this.subscriptions.forEach(sub => sub.dispose());
+    }
+
+    private report(error: unknown) {
+        const reason = localizeReason(error instanceof Error ? error.message : String(error));
+        void vscode.window.showErrorMessage(tr`Review Comments: ${reason}`);
+    }
+
+    private current(target: Target) {
+        const id = target instanceof CommentItem ? target.record.id :
+            [...this.threads].find(([, thread]) => thread === target)?.[0];
+        const record = this.records.find(r => r.id === id);
+        if (!record || (target instanceof CommentItem && target.record.revision !== record.revision)) {
+            throw new Error('This comment changed. Refresh Comments and try again.');
+        }
+        return record;
+    }
+
+    getTreeItem(item: Item) { return item; }
+
+    getChildren(item?: Item): Item[] {
+        if (item) { return item instanceof FileItem ? item.children : []; }
+        const groups = new Map<string, CommentItem[]>();
+        for (const record of this.records) {
+            const file = sourcePath(record, roots());
+            if (!file || (this.filter && this.filter !== record.status)) { continue; }
+            const children = groups.get(file) ?? [];
+            children.push(new CommentItem(record, this.detached.has(record.id)));
+            groups.set(file, children);
+        }
+        return [...groups].map(([file, children]) => new FileItem(file, children));
+    }
+
+    private updateView() {
+        const total = this.records.filter(r => !this.filter || this.filter === r.status).length;
+        this.view.description = `${this.filter ? labels[this.filter] : t('All')} · ${total}`;
+        this.view.message = this.errors.length ? tr`Cannot load: ${this.errors.slice(0, 3).join(', ')}. Fix and refresh.` :
+            total ? undefined : this.filter ? t('No matching comments. Change the status filter.') :
+                t('Select text in a workspace file and choose Add Review Comment.');
+        this.change.fire();
+    }
+
+    private schedule() {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => { void this.refresh(); }, 150);
+    }
+
+    private refresh() {
+        this.pending = this.pending.then(async () => {
+            if (this.disposed) { return; }
+            if (!this.watcher && fs.existsSync(this.store.directory)) {
+                try {
+                    this.watcher = fs.watch(this.store.directory, (_, name) => {
+                        if (!name || name.endsWith('.json')) { this.schedule(); }
+                    });
+                    this.watcher.on('error', error => {
+                        this.watcher?.close();
+                        this.watcher = undefined;
+                        this.report(error);
+                    });
+                } catch (error) { this.report(error); }
+            }
+            const { records, errors } = await this.store.load();
+            if (this.disposed) { return; }
+            this.errors = errors;
+            this.records = records.filter(r => sourcePath(r, roots())).sort((a, b) =>
+                a.file.localeCompare(b.file) || a.anchor.startLine - b.anchor.startLine ||
+                a.anchor.startColumn - b.anchor.startColumn);
+            for (const id of this.detached) {
+                if (!this.records.some(r => r.id === id)) { this.detached.delete(id); }
+            }
+            for (const [id, thread] of this.threads) {
+                if (!this.records.some(r => r.id === id && sourcePath(r, roots()) === thread.uri.fsPath)) {
+                    this.removeThread(id);
+                }
+            }
+            for (const doc of vscode.workspace.textDocuments) { this.renderDocument(doc, false); }
+            this.updateView();
+        }).catch(error => this.report(error));
+        return this.pending;
+    }
+
+    private removeThread(id: string) {
+        this.threads.get(id)?.dispose();
+        this.threads.delete(id);
+        this.rendered.delete(id);
+    }
+
+    private hasComments(doc: vscode.TextDocument) {
+        return doc.uri.scheme === 'file' && this.records.some(r => sourcePath(r, roots()) === doc.uri.fsPath);
+    }
+
+    private renderDocument(doc: vscode.TextDocument, notify = true) {
+        if (this.disposed || !this.hasComments(doc)) { return; }
+        // VS Code may keep a deleted file's old editor buffer open.
+        // Do not treat that cached buffer as an existing on-disk anchor.
+        let regularFile = false;
+        try { regularFile = fs.statSync(doc.uri.fsPath).isFile(); } catch { /* missing or inaccessible */ }
+        if (!regularFile) {
+            for (const record of this.records) {
+                if (sourcePath(record, roots()) !== doc.uri.fsPath) { continue; }
+                this.removeThread(record.id);
+                this.detached.add(record.id);
+            }
+            if (notify) { this.updateView(); }
+            return;
+        }
+        const text = doc.getText();
+        const hash = documentDigest(text);
+        for (const record of this.records) {
+            if (sourcePath(record, roots()) !== doc.uri.fsPath) { continue; }
+            const offset = locateAnchor(text, record.anchor, hash);
+            if (offset === undefined) {
+                this.removeThread(record.id);
+                this.detached.add(record.id);
+                continue;
+            }
+            this.detached.delete(record.id);
+            const range = new vscode.Range(doc.positionAt(offset), doc.positionAt(offset + record.anchor.originalText.length));
+            let thread = this.threads.get(record.id);
+            if (!thread) {
+                thread = this.controller.createCommentThread(doc.uri, range, []);
+                this.threads.set(record.id, thread);
+            }
+            if (!thread.range.isEqual(range)) { thread.range = range; }
+            // Preserve native reply drafts while the editor or another thread changes.
+            if (this.rendered.get(record.id) === record.revision) { continue; }
+            this.rendered.set(record.id, record.revision);
+            thread.label = `${record.id} · ${labels[record.status]}`;
+            const resolved = record.status === 'resolved';
+            thread.state = resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
+            thread.contextValue = resolved ? 'diffTrackerResolved' : 'diffTrackerActive';
+            thread.canReply = !resolved;
+            thread.comments = record.messages.map(m => ({
+                author: { name: authorName(m.author) }, body: m.body, mode: vscode.CommentMode.Preview
+            }));
+        }
+        if (notify) { this.updateView(); }
+    }
+
+    private selection() {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || editor.selections.length !== 1 || editor.selection.isEmpty ||
+            editor.document.uri.scheme !== 'file' || !vscode.workspace.isTrusted) {
+            throw new Error('Select a single range of text in a trusted workspace file.');
+        }
+        const { document, selection } = editor;
+        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+        if (!folder) { throw new Error('Select a file inside the workspace.'); }
+        const root = folder.uri.fsPath;
+        const file = path.relative(root, document.uri.fsPath).split(path.sep).join('/');
+        const anchor = captureAnchor(document.getText(), document.offsetAt(selection.start), document.offsetAt(selection.end));
+        return { root, file, document, anchor };
+    }
+
+    private input(prompt: string) {
+        return vscode.window.showInputBox({
+            prompt, ignoreFocusOut: true, validateInput: text =>
+                !text.trim() || text.length > 16000 ? t('Enter 1 to 16,000 characters.') : undefined
+        });
+    }
+
+    async add() {
+        const { root, file, document, anchor } = this.selection();
+        const version = document.version;
+        const body = await this.input(t('Add a local review comment'));
+        if (!body) { return; }
+        if (document.isClosed || document.version !== version) {
+            throw new Error('Text changed while adding a comment. Select it again.');
+        }
+        const record = await this.store.create(root, file, anchor, body);
+        this.filter = undefined;
+        await this.refresh();
+        const thread = this.threads.get(record.id);
+        if (thread) { thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded; }
+    }
+
+    private async save(change: Promise<ReviewComment>) {
+        await change;
+        await this.refresh();
+    }
+
+    private async confirmDelete(record: ReviewComment) {
+        const action = t('Delete Comment');
+        const detail = [
+            `${record.file} · ${oneLine(record.messages[0].body)}`,
+            t('This permanently deletes the comment and all replies. Your source file and recorded changes are unaffected.')
+        ].join('\n\n');
+        const answer = await vscode.window.showWarningMessage(
+            tr`Delete comment ${record.id}?`, { modal: true, detail }, action
+        );
+        return answer === action;
+    }
+
+    private async checkedPath(record: ReviewComment) {
+        const file = sourcePath(record, roots());
+        if (!file) { throw new Error('The workspace folder is unavailable.'); }
+        const root = await fs.promises.realpath(record.root);
+        // Missing paths can still address a recorded deletion. Prove the
+        // closest existing ancestor is inside the original workspace; a
+        // dangling symlink or a replaced directory does not prove absence.
+        let candidate = file;
+        for (;;) {
+            try { await fs.promises.lstat(candidate); break; }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || candidate === record.root) { throw error; }
+                candidate = path.dirname(candidate);
+            }
+        }
+        const resolved = await fs.promises.realpath(candidate);
+        const relative = path.relative(root, resolved);
+        if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) {
+            throw new Error('The source file is outside the workspace.');
+        }
+        const stat = await fs.promises.stat(resolved);
+        const exists = candidate === file;
+        if (exists ? !stat.isFile() : !stat.isDirectory()) {
+            throw new Error('The source file is not a regular file.');
+        }
+        return { file, exists };
+    }
+
+    private async showConversation(record: ReviewComment, missing = false) {
+        await vscode.window.showInformationMessage(missing
+            ? tr`${record.id} · Source file is missing`
+            : tr`${record.id} · Original selection no longer identifiable`, {
+            modal: true, detail: conversation(record) + '\n\n' + (missing
+                ? t('Use Review File Changes in Comments to inspect a recorded deletion. Reattachment requires the source file to exist.')
+                : t('Select a new range and choose Reattach to Selection in Comments.'))
+        });
+    }
+
+    private async open(record: ReviewComment) {
+        const { file, exists } = await this.checkedPath(record);
+        if (!exists) {
+            this.removeThread(record.id);
+            this.detached.add(record.id);
+            this.updateView();
+            await this.showConversation(record, true);
+            return;
+        }
+        const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+        this.renderDocument(editor.document);
+        const thread = this.threads.get(record.id);
+        if (!thread) {
+            await this.showConversation(record);
+            return;
+        }
+        editor.selection = new vscode.Selection(thread.range.start, thread.range.end);
+        editor.revealRange(thread.range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    }
+
+    private async pickFilter() {
+        const picked = await vscode.window.showQuickPick([
+            { label: t('All'), status: undefined }, ...statuses.map(status => ({ label: labels[status], status }))
+        ], { placeHolder: t('Filter comments by status') });
+        if (picked) { this.filter = picked.status; this.updateView(); }
+    }
+
+    private async copyInstructions() {
+        await this.refresh();
+        const pending = this.records.filter(r => r.replyFile && !this.errors.includes(r.replyFile));
+        if (!pending.length) { throw new Error('No open or reopened comments.'); }
+        await vscode.env.clipboard.writeText([
+            `Read these Code Diff Tracker comments in ${this.store.directory}:`,
+            pending.map(r => `${r.id}.json`).join(', '),
+            'For each open or reopened comment, check the current selection and context in root/file. ' +
+            'Make the requested changes only when clear. If uncertain, ask instead of guessing. ' +
+            'Write a new UTF-8 JSON file in the same folder named exactly as its current replyFile. ' +
+            'Use {"status":"review","body":"what changed"} or {"status":"discuss","body":"your question"}. ' +
+            'Never overwrite existing files in the comments folder, edit the thread JSON or resolve a comment.'
+        ].join('\n'));
+        void vscode.window.showInformationMessage(tr`Copied agent instructions for ${pending.length} comment(s).`);
+    }
+}

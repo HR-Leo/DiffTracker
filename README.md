@@ -105,6 +105,26 @@ When stopped, opening Side-by-Side Diff uses a read-only Review Snapshot. Alread
 
 **Rebuild Observation Coverage** is the explicit watcher-recovery action in the same tools group. It uses the same active configured-scope, recording, persistence, Git and dirty-editor guards, then tears down and reinstalls host and supplemental observation owners before replaying one bounded comparison. It preserves original baselines, pending diffs, unknown before-images and Undo history. It is not **Clear Pending Diffs**, **Archive and Rebuild Paused Git Baseline**, or a request to treat ordinary `.gitignore` rules as explicit exclusions.
 
+## Local review comments
+
+1. In a trusted local workspace, select text in a file such as a `.tex` chapter. Right-click **Add Review Comment** or press **Alt+C**. Repeat across files. Adding a comment leaves the source untouched and works with recording stopped.
+2. Open **Code Diff Tracker → Comments**. Select a comment to highlight the passage and read the thread. Use the filter to see **Open**, **Discuss**, **Review**, **Reopened** or **Resolved** comments.
+3. Save the files. To review subsequent edits, check that recording is running and covers those files before giving an agent the task. **Copy Agent Instructions** copies the folder path and IDs of all Open and Reopened threads across files, regardless of the filter. Paste the instructions into an agent that can access that folder. The extension does not call an AI service.
+4. Agent replies appear automatically. Use **Refresh Comments** if needed. **Discuss** means the agent has a question. **Review** means its response is ready. Right-click a comment and choose **Review File Changes** for the file's recorded diff. Reply inline or in the tree to reopen the conversation. **Resolve Comment** and **Reopen Comment** are independent of Keep and Revert.
+5. To permanently remove a thread, right-click it in **Comments** and choose **Delete Comment**, or click the trash icon in its inline header. Confirming deletes the comment and all replies. This cannot be undone. Source files and recorded changes are unaffected. Use **Resolve Comment** to keep the history.
+
+The extension looks for the selected text and uses surrounding text to distinguish repeated passages. If the passage was rewritten or cannot be identified, open the comment to read the original and replies, select the new passage in the same file, then right-click the comment and choose **Reattach to Selection**. File renames and mapping comments to individual diff blocks are not supported.
+
+When the source file was deleted, you can still open its saved conversation. **Review File Changes** opens the deletion when the tracker has retained a reviewable before-image. Reattachment requires an existing source file.
+
+### Local files and agent replies
+
+Comments live in the `review-comments` folder in VS Code's per-workspace extension storage, outside the source tree. Each thread JSON contains the absolute workspace root, relative file path, selected text (up to 32,000 UTF-16 units), 64 units of context on either side, one-based line and column, document hash and conversation. Treat this directory as private. A local agent needs read and write access there. Clearing pending changes or resolving comments retains the history.
+
+Read each listed thread JSON and verify `anchor.originalText` in the current file. For each pending thread, create the file named by its `replyFile` beside it. Use UTF-8 JSON such as `{"status":"review","body":"Clarified the objective."}` or `{"status":"discuss","body":"Which dataset should I cite?"}`. Do not edit the thread file. Only the current revision's reply is imported. Older reply files remain on disk and are ignored. Messages are limited to 16,000 UTF-16 units and each JSON file to 256 KiB.
+
+Updating a thread requires local extension storage with atomic hard-link support. If the extension host is interrupted, its last committed thread and any pending reply remain available. When a reply arrives during a committed revision change, it is kept on disk but belongs to the previous revision; the extension reports it without importing it as the new reply.
+
 ## Monitoring Scope and File Types
 
 Open **Settings → Tools → Manage Monitoring Scope**, or run **Code Diff Tracker: Manage Monitoring Scope**. The old **Edit Watch Ignores** command opens this same manager. It shows the requested scope, effective scope, pending changes, preparation errors and current observation coverage.

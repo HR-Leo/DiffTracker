@@ -1,4 +1,19 @@
 {
+  "Select text in the original file first.": "请先在原文件中选中文字。",
+  "This comment changed. Refresh Comments and try again.": "这条批注已更改，请刷新批注后重试。",
+  "Select a single range of text in a trusted workspace file.": "请在受信任的工作区文件中选中一段连续的文字。",
+  "Select a file inside the workspace.": "请选择工作区内的文件。",
+  "Text changed while adding a comment. Select it again.": "添加批注时原文已更改，请重新选择。",
+  "The workspace folder is unavailable.": "工作区文件夹不可用。",
+  "The source file is outside the workspace.": "源文件位于工作区之外。",
+  "No open or reopened comments.": "没有待处理或重新打开的批注。",
+  "Select between 1 and 32,000 characters.": "请选择 1 到 32,000 个字符。",
+  "Invalid comment {0}.": "批注 {0} 无效。",
+  "Invalid comment file.": "批注文件无效。",
+  "Comment exceeds 256 KiB.": "批注大小超过 256 KiB。",
+  "The conversation changed. Refresh Comments and try again.": "讨论内容已更改，请刷新批注后重试。",
+  "An agent reply is pending. Refresh Comments before continuing.": "有一条 Agent 回复待导入，请先刷新批注。",
+  "Invalid agent reply.": "Agent 回复无效。",
   "Supplemental watcher returned an unnamed event; observation coverage for the current subtree is unverified.": "补充监听器返回了未命名事件；当前子树的监听覆盖尚未核验。",
   "Directory watcher returned an unnamed event; observation coverage for the current subtree is unverified.": "目录监听器返回了未命名事件；当前子树的监听覆盖尚未核验。",
   "The bounded Recheck replay left a deferred observation; original before-images are preserved and this target remains unverified.": "有界覆盖核对重放后仍有延迟观察；原始修改前快照已保留，此目标尚未核验。",
@@ -709,5 +724,8 @@
   "Scope": "监控范围",
   "not recording": "未在记录",
   "Monitoring scope preflight could not enumerate {0} directory; the previous effective scope remains active.": "监控范围预检无法枚举 {0} 个目录；此前的有效监控范围仍生效。",
-  "Monitoring scope preflight could not enumerate {0} directories; the previous effective scope remains active.": "监控范围预检无法枚举 {0} 个目录；此前的有效监控范围仍生效。"
+  "Monitoring scope preflight could not enumerate {0} directories; the previous effective scope remains active.": "监控范围预检无法枚举 {0} 个目录；此前的有效监控范围仍生效。",
+  "No reviewable deleted-file changes are available.": "没有可审阅的已删除文件更改。",
+  "The source file is not a regular file.": "源文件不是普通文件。",
+  "Another extension host is updating this comment. Refresh Comments and try again.": "另一个扩展宿主正在更新此批注。请刷新批注后重试。"
 }

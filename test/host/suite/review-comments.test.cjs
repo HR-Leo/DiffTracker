@@ -1,0 +1,193 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const vscode = require('vscode');
+const { ReviewComments } = require('../../../out/reviewComments.js');
+const { WebviewDiffPanel } = require('../../../out/webviewDiffPanel.js');
+
+exports.run = async () => {
+    const extension = vscode.extensions.getExtension('lengmh.code-diff-tracker');
+    await extension.activate();
+    const command = (action, ...args) => vscode.commands.executeCommand(`diffTracker.comments.${action}`, ...args);
+    const waitFor = async (description, predicate) => {
+        const limit = Date.now() + 15000;
+        while (Date.now() < limit) {
+            if (await predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        assert.fail(description);
+    };
+    const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const file = path.join(workspace, '章节.tex');
+    const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+    const original = editor.document.getText();
+    editor.selection = new vscode.Selection(1, 0, 1, 4);
+    // Only replace the interactive prompts. Use the registered commands,
+    // real controller, file watcher, storage and editor for the round trip.
+    let view;
+    const prompt = ReviewComments.prototype.input;
+    ReviewComments.prototype.input = async function () { view = this; return '补充实际例子'; };
+    try { await command('add'); } finally { ReviewComments.prototype.input = prompt; }
+    assert.ok(view, 'Add Review Comment must prompt for the selected text');
+    const item = () => view.getChildren(view.getChildren()[0])[0];
+    const first = item().record;
+    const thread = view.threads.get(first.id);
+    assert.equal(vscode.env.language, process.env.EXPECTED_COMMENT_LOCALE);
+    const zh = vscode.env.language === 'zh-cn';
+    assert.equal(item().description, zh ? '待处理' : 'Open');
+    assert.equal(editor.document.getText(thread.range), '需要修改');
+    assert.equal(thread.comments[0].body, '补充实际例子');
+    assert.equal(first.file, '章节.tex');
+    assert.equal(first.status, 'open');
+    assert.equal(view.store.directory.startsWith(workspace + path.sep), false);
+    await fs.writeFile(path.join(view.store.directory, first.replyFile),
+        JSON.stringify({ status: 'review', body: '已补充例子' }));
+    const deadline = Date.now() + 10000;
+    while (thread.comments.length === 1 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(thread.comments[1]?.body, '已补充例子');
+    assert.equal(item().record.status, 'review');
+    assert.equal(thread.label, `${first.id} · ${zh ? '待审阅' : 'Review'}`);
+    await command('submit', { thread, text: '再简洁一些' });
+    assert.equal(item().record.status, 'reopened');
+    await command('resolve', item());
+    assert.equal(thread.state, vscode.CommentThreadState.Resolved);
+    await command('reopen', thread);
+    assert.equal(thread.state, vscode.CommentThreadState.Unresolved);
+    await command('open', item());
+    assert.equal(editor.document.getText(editor.selection), '需要修改');
+    assert.equal(editor.document.isDirty, false);
+    assert.equal(await fs.readFile(file, 'utf8'), original);
+    await editor.edit(edit => edit.replace(editor.selection, '改写'));
+    await command('refresh');
+    assert.equal(view.threads.has(first.id), false);
+    assert.equal(item().description, zh ? '重新打开 · 需要重新定位' : 'Reopened · Needs location');
+    const reattachEditor = await vscode.window.showTextDocument(editor.document, { preserveFocus: false });
+    const reattachSelection = new vscode.Selection(1, 0, 1, 2);
+    reattachEditor.selection = reattachSelection;
+    await waitFor('rewritten source must be the active selection before reattaching', () =>
+        vscode.window.activeTextEditor?.document === reattachEditor.document &&
+        reattachEditor.selection.isEqual(reattachSelection) &&
+        reattachEditor.document.getText(reattachEditor.selection) === '改写');
+    let restoreError;
+    view.report = error => { restoreError = error; };
+    try { await command('reattach', item()); } finally { delete view.report; }
+    assert.ifError(restoreError);
+    assert.equal(item().record.anchor.originalText, '改写');
+    await waitFor('reattached native thread must show the existing conversation', () =>
+        view.threads.get(first.id)?.comments.length === 3);
+    const changedText = editor.document.getText();
+    const attached = view.threads.get(first.id);
+    const confirmations = [];
+    view.confirmDelete = async record => { confirmations.push(record.id); return false; };
+    await command('delete', item());
+    assert.equal(view.threads.get(first.id), attached);
+    assert.equal((await view.store.load()).records.length, 1);
+    await command('resolve', attached);
+    view.confirmDelete = async record => { confirmations.push(record.id); return true; };
+    await command('delete', attached);
+    assert.deepEqual(confirmations, [first.id, first.id]);
+    assert.equal(view.threads.size, 0);
+    assert.equal(view.getChildren().length, 0);
+    assert.deepEqual(await fs.readdir(view.store.directory), []);
+    const second = await view.store.create(first.root, first.file, first.anchor, '删除无法定位的批注');
+    await command('refresh');
+    assert.ok(view.detached.has(second.id));
+    await command('delete', item());
+    await command('refresh');
+    assert.equal(view.detached.size, 0);
+    assert.equal(view.getChildren().length, 0);
+    assert.deepEqual(await fs.readdir(view.store.directory), []);
+    assert.equal(editor.document.getText(), changedText);
+    assert.equal(await fs.readFile(file, 'utf8'), original);
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    // Real source deletion, including deletion of an entire nested ancestor.
+    // Keep the persisted comments independent of the watcher's deleted snapshot.
+    const nested = path.join(workspace, 'deleted-directory', 'nested');
+    const deleted = path.join(nested, 'deleted.tex');
+    const deletedText = 'An actual recorded before-image\n';
+    assert.equal(await fs.readFile(deleted, 'utf8'), deletedText, 'the launcher seeds the source before VS Code starts');
+    const beforeStart = await vscode.commands.executeCommand('diffTracker._testState');
+    assert.equal(beforeStart.isRecording, false, 'the fresh comment Host must start from a stopped session');
+    const deletedEditor = await vscode.window.showTextDocument(vscode.Uri.file(deleted));
+    assert.equal(deletedEditor.document.isDirty, false);
+    assert.equal(deletedEditor.document.getText(), deletedText);
+    assert.equal(await vscode.commands.executeCommand('diffTracker.startRecording'), true);
+    await waitFor('real tracker must publish a ready baseline', async () =>
+        (await vscode.commands.executeCommand('diffTracker._testState')).baselineState === 'ready');
+    const proof = await vscode.commands.executeCommand('diffTracker._testState');
+    assert.equal(await vscode.commands.executeCommand('diffTracker._testOriginalContent', deleted), deletedText,
+        `baseline before-image missing: ${JSON.stringify({ paths: proof.retainedReviewPaths, gaps: proof.coverageGaps, unknown: proof.unknownReviewPaths })}`);
+    deletedEditor.selection = new vscode.Selection(0, 0, 0, 9);
+    view.input = async () => 'Keep this conversation';
+    try { await command('add'); } finally { delete view.input; }
+    const removed = item().record;
+    assert.equal(removed.file, 'deleted-directory/nested/deleted.tex');
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    const deletedUri = vscode.Uri.file(deleted);
+    await waitFor('source tab must close before removing its containing directory', () =>
+        !vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+            tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === deletedUri.toString())));
+    const deletedParent = path.join(workspace, 'deleted-directory');
+    if (process.platform === 'win32') {
+        // Use the actual VS Code file provider on Windows, where directly
+        // rmdir-ing an Explorer-watched directory can return EBUSY.
+        await vscode.workspace.fs.delete(vscode.Uri.file(deletedParent), { recursive: true, useTrash: false });
+    } else {
+        await fs.rm(deletedParent, { recursive: true });
+    }
+    await assert.rejects(fs.stat(deletedParent), { code: 'ENOENT' });
+    await waitFor('real tracker must record a versioned deleted-file review', async () => {
+        const state = await vscode.commands.executeCommand('diffTracker._testState');
+        return state.trackedChanges.some(change => change.filePath === deleted && change.isDeleted) &&
+            state.reviewTokens.some(token => token.filePath === deleted);
+    });
+    await command('refresh');
+    assert.equal(item().record.id, removed.id);
+    // Intercept only the modal dismissal, as with the confirmation prompts.
+    let shown;
+    view.showConversation = async (record, missing) => { shown = { record, missing }; };
+    try { await command('open', item()); } finally { delete view.showConversation; }
+    assert.equal(shown.missing, true);
+    assert.equal(shown.record.anchor.originalText, 'An actual');
+    assert.equal(shown.record.messages[0].body, 'Keep this conversation');
+    assert.ok(view.detached.has(removed.id));
+    await command('showDiff', item());
+    const panel = WebviewDiffPanel.currentPanel;
+    assert.ok(panel, 'Review File Changes opens real Webview for deleted file');
+    assert.equal(panel.filePath, deleted);
+    await waitFor('VS Code must publish the real deletion Webview tab', () =>
+        vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+            tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('diffTrackerWebview'))));
+    assert.equal(panel.diffTracker.getOriginalContent(deleted), deletedText);
+    assert.equal(panel.diffTracker.getTrackedChange(deleted).isDeleted, true);
+    assert.match(panel.panel.webview.html, /An actual recorded before-image/);
+    // A missing source cannot be reattached even with a stale same-file editor.
+    await assert.rejects(view.checkedPath({ ...removed, file: '../outside.tex' }), /workspace folder/);
+    const checked = await view.checkedPath(removed);
+    assert.equal(checked.exists, false);
+    if (process.platform !== 'win32') {
+        // Missing descendant of a symlink to outside the monitored workspace
+        // must not be mistaken for a contained deleted-file path.
+        const outside = path.join(path.dirname(workspace), 'outside');
+        await fs.mkdir(outside);
+        await fs.symlink(outside, path.join(workspace, 'redirect'));
+        await assert.rejects(view.checkedPath({ ...removed, file: 'redirect/missing.tex' }), /outside the workspace/);
+        await fs.unlink(path.join(workspace, 'redirect'));
+    }
+    panel.dispose();
+    const liveEditor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+    liveEditor.selection = new vscode.Selection(1, 0, 1, 4);
+    let reattachError;
+    view.report = error => { reattachError = error; };
+    try { await command('reattach', item()); } finally { delete view.report; }
+    assert.match(reattachError.message, /original file/);
+    assert.equal(item().record.anchor.originalText, 'An actual');
+    await command('delete', item());
+    assert.equal(view.getChildren().length, 0);
+    assert.equal((await view.store.load()).records.length, 0);
+    await assert.rejects(fs.stat(deleted), { code: 'ENOENT' });
+    console.log('PASS real host deleted-source conversation, missing-ancestor check and recorded deletion Webview');
+    console.log(`PASS real host comment creation, agent watch, reply, resolve, navigation, reattachment and deletion (${vscode.env.language})`);
+};

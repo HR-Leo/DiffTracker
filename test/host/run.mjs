@@ -217,6 +217,24 @@ try {
             DIFF_TRACKER_HOST_PHASE:'restore-recreate'}
     });
 
+    // Round-trip real comments and their deleted-source diff in a fresh
+    // single-folder workspace. This runs on each supported CI Host.
+    const commentsWorkspace = path.join(tempRoot, 'review-comments-workspace');
+    const commentsNestedSource = path.join(commentsWorkspace, 'deleted-directory', 'nested');
+    mkdirSync(commentsNestedSource, { recursive: true });
+    writeFileSync(path.join(commentsNestedSource, 'deleted.tex'), 'An actual recorded before-image\n');
+    writeFileSync(path.join(commentsWorkspace, '章节.tex'), '\\section{背景}\n需要修改的内容\n');
+    await runTests({
+        ...hostOptions,
+        extensionTestsPath: path.join(extensionDevelopmentPath, 'test', 'host', 'suite', 'review-comments.test.cjs'),
+        extensionTestsEnv: { EXPECTED_COMMENT_LOCALE: 'en' },
+        launchArgs: [
+            commentsWorkspace, '--locale=en', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes',
+            `--user-data-dir=${path.join(tempRoot, 'review-comments-user-data')}`,
+            `--extensions-dir=${path.join(tempRoot, 'review-comments-extensions')}`
+        ]
+    });
+
     // Seed the final S4 folder configuration only after Native has exited and
     // restored its fixtures. A live settings update in prepare can deliver late
     // create/save events during Whole Workspace Apply. Keep these writes offline.

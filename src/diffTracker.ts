@@ -430,6 +430,8 @@ interface PersistedTrackerState {
     migratedFromV1?: boolean;
     isRecording: boolean;
     baselineState: 'building' | 'ready';
+    /** V5 readers without this flag conservatively pause on an uninitialized baseline. */
+    baselineStarted?: boolean;
     scanCoverage?: string;
     workspaceRoots: string[];
     effectiveMonitoringScope: EffectiveMonitoringScope;
@@ -1072,6 +1074,8 @@ export class DiffTracker {
     private externalWatcherEnabled = false;
     private snapshotInitialized = false;
     private baselineBuilding = false;
+    // Stop clears baselineBuilding even when no file has been captured yet.
+    private baselineStarted = false;
     private pendingExternalChanges = new Set<string>();
     private externalChangeTimers = new Map<string, NodeJS.Timeout>();
     private readonly pendingSnapshotReads = new Map<string, symbol>();
@@ -1370,7 +1374,9 @@ export class DiffTracker {
             (state.fileSnapshots.length > 0 || state.opaqueBaselineFiles.length > 0 || state.unresolvedBaselineFiles.length > 0 ||
                 state.largeFileReminders.some(([, reminder]) => reminder.retainedReview ||
                     !this.sameLargeObservation(reminder.observed, reminder.acknowledged)));
-        const incomplete = missingStoppedReview || state.baselineState === 'building' || !rootsMatch || !scopeRootsMatch ||
+        const idle = this.isUnstartedConfiguredScope(state);
+        const partialScan = state.baselineState === 'building' && !idle;
+        const incomplete = missingStoppedReview || partialScan || !rootsMatch || !scopeRootsMatch ||
             configuredScopeNeedsReconciliation || !!watcherCoverageNeedsS4;
         // Older versions could persist an active session with no folders.
         // Restoration bypasses Start, so enforce the same idle boundary here.
@@ -1406,7 +1412,8 @@ export class DiffTracker {
         this.resetChangeBlocksCaches();
         this.inlineViews.clear();
         this.pendingExternalChanges.clear();
-        this.snapshotInitialized = !incomplete;
+        this.baselineStarted = !idle;
+        this.snapshotInitialized = !incomplete && !idle;
         this.baselineBuilding = incomplete;
         this.workspaceContextChanged = !rootsMatch || !scopeRootsMatch;
         // Install the frozen projection before any restore-time save barrier.
@@ -1509,7 +1516,7 @@ export class DiffTracker {
                 ? 'This older stopped session did not save its pending review snapshots. Baselines are preserved, but post-Stop edits were not imported. Start or rebuild explicitly to capture a new baseline.'
                 : watcherCoverageNeedsS4
                 ? `Effective monitoring scope requires supplemental coverage at ${watcherCoverageNeedsS4}; review is paused until the scope is narrowed or S4-B coverage exists, then the baseline is rebuilt.`
-                : state.baselineState === 'building'
+                : partialScan
                     ? 'Recovered a partial baseline scan in paused mode; rebuild the baseline before review actions.'
                     : !rootsMatch
                         ? 'Workspace roots differ from the persisted session; review is paused until an explicit baseline rebuild.'
@@ -2331,6 +2338,7 @@ export class DiffTracker {
         this.workspaceContextChanged = false;
         const removedFiles = Array.from(this.trackedChanges.keys());
         this.isRecording = true;
+        this.baselineStarted = true;
         this.clearAutomationSessions();
         this.clearWatcherSuppressionTimers();
         this.pendingWriteFiles.clear();
@@ -4643,6 +4651,23 @@ export class DiffTracker {
         }
     }
 
+    private isUnstartedConfiguredScope(state: PersistedTrackerState): boolean {
+        const scope = state.effectiveMonitoringScope;
+        if (state.version !== 5 || state.isRecording || state.baselineState !== 'building' ||
+            state.baselineStarted === true || scope.kind !== 'configured') { return false; }
+        // Older builds saved the default scope on activation, before Start. Only
+        // infer idle for that exact empty shape. Never certify it as Ready.
+        if (state.baselineStarted === undefined &&
+            (scope.mode !== 'rules' || scope.includes.length || scope.excludes.length)) { return false; }
+        return state.stoppedReviews?.length === 0 && state.scanCoverage === undefined &&
+            state.suppressedResourceBloom === undefined && state.retainedReviewPaths.length === 0 &&
+            state.coverageGaps.length === 0 && state.legacyWatchExcludeByRoot.length === 0 &&
+            state.fileSnapshots.length === 0 && state.fileModes.length === 0 &&
+            state.baselineExistingFiles.length === 0 && state.unresolvedBaselineFiles.length === 0 &&
+            state.opaqueBaselineFiles.length === 0 && state.largeFileReminders.length === 0 &&
+            state.revertHistory.length === 0 && state.gitContexts.length === 0;
+    }
+
     private buildPersistedState(includeProvisional: boolean | ReadonlySet<RuntimeCreationPublication> = false): PersistedTrackerState | undefined {
         if (!this.storageUri) {
             return undefined;
@@ -4674,6 +4699,8 @@ export class DiffTracker {
             stoppedReviews: this.isRecording ? undefined : this.captureStoppedReviews(),
             isRecording: this.isRecording,
             baselineState: this.baselineBuilding || !this.snapshotInitialized ? 'building' : 'ready',
+            baselineStarted: !this.isRecording && !this.snapshotInitialized && hasConfiguredScopeEvidence
+                ? this.baselineStarted || this.baselineBuilding : undefined,
             scanCoverage: this.scanCoverage,
             workspaceRoots: [...this.sessionWorkspaceRoots],
             effectiveMonitoringScope: this.effectiveMonitoringScope,
@@ -5076,6 +5103,7 @@ export class DiffTracker {
             version?: unknown;
             isRecording?: unknown;
             baselineState?: unknown;
+            baselineStarted?: unknown;
             scanCoverage?: unknown;
             workspaceRoots?: unknown;
             effectiveMonitoringScope?: unknown;
@@ -5212,6 +5240,7 @@ export class DiffTracker {
             (typeof candidate.scanCoverage !== 'string' || !/^[a-f0-9]{64}$/.test(candidate.scanCoverage))) { return undefined; }
         const baselineState = candidate.version === 1 ? 'ready' : candidate.baselineState;
         if (baselineState !== 'building' && baselineState !== 'ready') { return undefined; }
+        if (candidate.baselineStarted !== undefined && typeof candidate.baselineStarted !== 'boolean') { return undefined; }
 
         const rawHistory = candidate.version === 1 ? [] : candidate.revertHistory;
         const rawModes = candidate.fileModes ?? [];
@@ -5416,6 +5445,7 @@ export class DiffTracker {
             isRecording: candidate.isRecording,
             migratedFromV1: candidate.version === 1,
             baselineState,
+            baselineStarted: candidate.baselineStarted,
             scanCoverage: candidate.version !== 1 ? candidate.scanCoverage as string | undefined : undefined,
             workspaceRoots: normalizedRoots,
             effectiveMonitoringScope,
