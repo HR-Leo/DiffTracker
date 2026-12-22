@@ -125,8 +125,20 @@ exports.run = async () => {
     const removed = item().record;
     assert.equal(removed.file, 'deleted-directory/nested/deleted.tex');
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-    await fs.rm(path.join(workspace, 'deleted-directory'), { recursive: true });
-    await waitFor('real watcher must record a versioned deleted-file review', async () => {
+    const deletedUri = vscode.Uri.file(deleted);
+    await waitFor('source tab must close before removing its containing directory', () =>
+        !vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+            tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === deletedUri.toString())));
+    const deletedParent = path.join(workspace, 'deleted-directory');
+    if (process.platform === 'win32') {
+        // Use the actual VS Code file provider on Windows, where directly
+        // rmdir-ing an Explorer-watched directory can return EBUSY.
+        await vscode.workspace.fs.delete(vscode.Uri.file(deletedParent), { recursive: true, useTrash: false });
+    } else {
+        await fs.rm(deletedParent, { recursive: true });
+    }
+    await assert.rejects(fs.stat(deletedParent), { code: 'ENOENT' });
+    await waitFor('real tracker must record a versioned deleted-file review', async () => {
         const state = await vscode.commands.executeCommand('diffTracker._testState');
         return state.trackedChanges.some(change => change.filePath === deleted && change.isDeleted) &&
             state.reviewTokens.some(token => token.filePath === deleted);
