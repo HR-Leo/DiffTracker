@@ -165,7 +165,7 @@ test('Issue #28 deactivate waits for queued Git prompt-state persistence',async(
     const sandbox={
         pendingGitPromptWrites:slowWrite,
         gitContextMonitor:{dispose:()=>order.push('monitor stopped')},
-        diffTracker:{dispose:async()=>{order.push('tracker stopped');}},
+        diffTracker:{dispose:async(extensionHostShutdown)=>{assert.equal(extensionHostShutdown,true,'real deactivation must request shutdown-safe persistence');order.push('tracker stopped');}},
         decorationManager:undefined,statusBarManager:undefined,
         originalContentProvider:undefined,inlineContentProvider:undefined,
         codeLensProvider:undefined,settingsTreeDataProvider:undefined,diffTreeDataProvider:undefined,

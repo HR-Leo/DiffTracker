@@ -4718,17 +4718,17 @@ export class DiffTracker {
         }, this.persistDebounceMs);
     }
 
-    public async flushPendingPersistence(): Promise<boolean> {
+    public async flushPendingPersistence(extensionHostShutdown = false): Promise<boolean> {
         if (this.persistTimer) {
             clearTimeout(this.persistTimer);
             this.persistTimer = undefined;
         }
-        return this.flushPersistState();
+        return this.flushPersistState(false, undefined, false, true, extensionHostShutdown);
     }
 
-    private async deletePersistedFile(uri: vscode.Uri): Promise<void> {
+    private async deletePersistedFile(uri: vscode.Uri, fileSystem: Pick<vscode.FileSystem, 'delete'> = vscode.workspace.fs): Promise<void> {
         try {
-            await vscode.workspace.fs.delete(uri, { recursive: false, useTrash: false });
+            await fileSystem.delete(uri, { recursive: false, useTrash: false });
         } catch (error) {
             if (!this.isFileNotFound(error)) { throw error; }
         }
@@ -4806,7 +4806,8 @@ export class DiffTracker {
         completedBaseline = false,
         transaction?: BaselineTransaction,
         retainFailureMarker = false,
-        waitForDirectoryBatches = true
+        waitForDirectoryBatches = true,
+        extensionHostShutdown = false
     ): Promise<boolean> {
         const epoch = this.sessionEpoch;
         retainFailureMarker = retainFailureMarker || this.archiveRestoreFinalizingEpoch === epoch || !!transaction?.baselineRecovery;
@@ -4819,14 +4820,14 @@ export class DiffTracker {
                 // after its budget is sealed or after rejecting its own paths.
                 await Promise.all(batches.map(batch=>batch.ready));
                 if (epoch !== this.sessionEpoch) { return false; }
-                return this.flushPersistState(completedBaseline,transaction,retainFailureMarker,false);
+                return this.flushPersistState(completedBaseline,transaction,retainFailureMarker,false,extensionHostShutdown);
             }
         }
         if (transaction && (this.baselineTransaction !== transaction || !this.isCurrentEpoch(transaction.epoch))) { return false; }
         if (this.baselineTransaction && !transaction) {
             await this.baselineTransaction.done;
             if (epoch !== this.sessionEpoch) { return false; }
-            return this.flushPersistState(completedBaseline, undefined, retainFailureMarker,waitForDirectoryBatches);
+            return this.flushPersistState(completedBaseline, undefined, retainFailureMarker,waitForDirectoryBatches,extensionHostShutdown);
         }
         // A blocked restore must never erase the evidence during shutdown.
         if (this.recoveryBlocked) { return false; }
@@ -4866,6 +4867,21 @@ export class DiffTracker {
             }
         }
 
+        // The extension host can invalidate workbench RPC proxies before
+        // calling deactivate. Its own file-backed storage is still local to
+        // this Node process. Use the same transaction and queue, but avoid
+        // workbench RPC for the final shutdown write. Normal persistence and
+        // non-file providers retain their existing filesystem semantics.
+        const persistenceFs: Pick<vscode.FileSystem, 'createDirectory' | 'writeFile' | 'rename' | 'copy' | 'delete'> =
+            extensionHostShutdown && storageUri.scheme === 'file' ? {
+                async createDirectory(uri) { await fs.promises.mkdir(uri.fsPath, { recursive: true }); },
+                writeFile: (uri, content) => fs.promises.writeFile(uri.fsPath, content),
+                // These two steps are always overwrite:true in this transaction.
+                rename: (source, target) => fs.promises.rename(source.fsPath, target.fsPath),
+                copy: (source, target) => fs.promises.copyFile(source.fsPath, target.fsPath),
+                delete: uri => fs.promises.unlink(uri.fsPath)
+            } : vscode.workspace.fs;
+
         const persistTask = async (): Promise<boolean> => {
             const transactionCurrent = (): boolean => epoch === this.sessionEpoch && documentRevision===this.directoryDocumentRevision && creationsCurrent() && (!transaction ||
                 (this.baselineTransaction === transaction && this.isCurrentEpoch(transaction.epoch) && (transaction.valid?.() ?? true)));
@@ -4878,10 +4894,10 @@ export class DiffTracker {
 
             if (!payload) {
                 try {
-                    await this.deletePersistedFile(targetUri);
-                    await this.deletePersistedFile(tempUri);
-                    await this.deletePersistedFile(backupUri);
-                    if (failureUri) { await this.deletePersistedFile(failureUri); }
+                    await this.deletePersistedFile(targetUri, persistenceFs);
+                    await this.deletePersistedFile(tempUri, persistenceFs);
+                    await this.deletePersistedFile(backupUri, persistenceFs);
+                    if (failureUri) { await this.deletePersistedFile(failureUri, persistenceFs); }
                     if (!transactionCurrent()) { return false; }
                     this.persistenceIssue = undefined;
                     this.persistenceFailed = false;
@@ -4894,17 +4910,17 @@ export class DiffTracker {
             }
 
             try {
-                await vscode.workspace.fs.createDirectory(storageUri);
+                await persistenceFs.createDirectory(storageUri);
                 if (!transactionCurrent()) { return false; }
                 // A durable intent survives size-limit failures and interrupted writes.
-                if (failureUri) { await vscode.workspace.fs.writeFile(failureUri, new TextEncoder().encode('Session write incomplete')); }
+                if (failureUri) { await persistenceFs.writeFile(failureUri, new TextEncoder().encode('Session write incomplete')); }
                 if (!transactionCurrent()) { return false; }
                 if (limitError) { this.reportPersistenceIssue(limitError); return false; }
-                await vscode.workspace.fs.writeFile(tempUri, payload);
+                await persistenceFs.writeFile(tempUri, payload);
                 if (!transactionCurrent()) { return false; }
-                await vscode.workspace.fs.rename(tempUri, targetUri, { overwrite: true });
+                await persistenceFs.rename(tempUri, targetUri, { overwrite: true });
                 if (!transactionCurrent()) { return false; } // Keep the incomplete-write marker.
-                await vscode.workspace.fs.copy(targetUri, backupUri, { overwrite: true });
+                await persistenceFs.copy(targetUri, backupUri, { overwrite: true });
                 if (!transactionCurrent()) { return false; }
 
                 // A scope transaction may durably prepare primary + backup before
@@ -4918,14 +4934,14 @@ export class DiffTracker {
                         if (failureUri.scheme !== 'file') { throw new Error('Creation baseline requires local durable commit'); }
                         try { fs.unlinkSync(failureUri.fsPath); }
                         catch (error) { if (!this.isFileNotFound(error)) { throw error; } }
-                    } else { await this.deletePersistedFile(failureUri); }
+                    } else { await this.deletePersistedFile(failureUri, persistenceFs); }
                 }
                 if (!transactionCurrent()) {
                     if (!retainFailureMarker && failureUri) {
                         if (creations.length > 0 && failureUri.scheme === 'file') {
                             fs.writeFileSync(failureUri.fsPath, 'Session write interrupted');
                         } else {
-                            await vscode.workspace.fs.writeFile(failureUri,new TextEncoder().encode('Session write interrupted'));
+                            await persistenceFs.writeFile(failureUri,new TextEncoder().encode('Session write interrupted'));
                         }
                     }
                     return false;
@@ -4941,7 +4957,7 @@ export class DiffTracker {
                 this._onDidChangeLifecycleState.fire();
                 return true;
             } catch (error) {
-                try { await this.deletePersistedFile(tempUri); } catch { /* Retain the primary failure. */ }
+                try { await this.deletePersistedFile(tempUri, persistenceFs); } catch { /* Retain the primary failure. */ }
                 if (epoch === this.sessionEpoch) { this.reportPersistenceIssue('Failed to persist Code Diff Tracker session state; the previous valid state was preserved.', error); }
                 return false;
             }
@@ -16523,7 +16539,7 @@ export class DiffTracker {
         }
     }
 
-    public async dispose(): Promise<void> {
+    public async dispose(extensionHostShutdown = false): Promise<void> {
         if (this.savedSessionRetryTask) { await this.savedSessionRetryTask; }
         if (this.archiveRestoreTask) {
             this.archiveRestoreStopRequested = true;
@@ -16535,7 +16551,7 @@ export class DiffTracker {
         this.creationTempExpiryTimers.forEach(timer => clearTimeout(timer));
         this.creationTempExpiryTimers.clear();
         this.creationTempRoots.clear();
-        await this.flushPendingPersistence();
+        await this.flushPendingPersistence(extensionHostShutdown);
         this.clearExternalChangeTimers();
         this.clearDocumentChangeTimers();
         this.clearWatcherSuppressionTimers();
