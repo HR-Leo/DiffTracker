@@ -1,3 +1,4 @@
+import { t, tr } from './l10n';
 import { withReviewNavigation } from './reviewNavigation';
 import * as vscode from 'vscode';
 import { ActionResult, DiffTracker, FileDiff, ReviewToken } from './diffTracker';
@@ -50,7 +51,7 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
         const enabled = vscode.workspace.getConfiguration('diffTracker').get<boolean>('nativeQuickDiff', false);
         if (!enabled) { this.sourceControl?.dispose(); this.sourceControl = undefined; return; }
         if (this.sourceControl) { return; }
-        this.sourceControl = vscode.scm.createSourceControl('diffTrackerNativeReview', 'Code Diff Tracker Review');
+        this.sourceControl = vscode.scm.createSourceControl('diffTrackerNativeReview', t('Code Diff Tracker Review'));
         this.sourceControl.inputBox.visible = false;
         this.sourceControl.quickDiffProvider = this;
     }
@@ -96,7 +97,7 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
         const change = token && this.currentReview(token);
         // Never refresh an old URI to new content or disguise an error as text.
         // VS Code may keep already-open old snapshots readable; actions recheck.
-        if (!change) { throw new Error('Native review is stale or unavailable. Open a new review.'); }
+        if (!change) { throw new Error(t('Native review is stale or unavailable. Open a new review.')); }
         return uri.scheme === BASE_SCHEME ? change.originalContent : change.currentContent;
     }
 
@@ -114,7 +115,7 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
                 await vscode.commands.executeCommand('diffTracker.showWebviewDiff', pending.filePath, ...(canOpen ? [canOpen] : []));
                 return { mode: 'existing-review', count: 1 };
             }
-            void vscode.window.showInformationMessage('No safely reviewable text change is available here. Use the Changes view for read-only or unknown resources.');
+            void vscode.window.showInformationMessage(t('No safely reviewable text change is available here. Use the Changes view for read-only or unknown resources.'));
             return { mode: 'unavailable', count: 0 };
         }
         const originalUri = this.snapshotUri(token, BASE_SCHEME);
@@ -125,7 +126,7 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
         }
         await vscode.commands.executeCommand('vscode.diff',
             originalUri, currentUri,
-            `Review Snapshot: ${displayFileName(token.filePath)}`,
+            tr`Review Snapshot: ${displayFileName(token.filePath)}`,
             { preview: false, selection: new vscode.Range(0, 0, 0, 0) });
         return { mode: 'single-diff', count: 1 };
     }
@@ -133,12 +134,12 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
     private async openChanges(): Promise<{ mode: string; count: number }> {
         const tokens = this.tracker.getReviewTokens();
         if (!tokens.length) {
-            void vscode.window.showInformationMessage('No safely reviewable text changes. Read-only and unknown resources remain in the Changes view.');
+            void vscode.window.showInformationMessage(t('No safely reviewable text changes. Read-only and unknown resources remain in the Changes view.'));
             return { mode: 'empty', count: 0 };
         }
         if (tokens.length <= MAX_MULTI_DIFF_RESOURCES && (await vscode.commands.getCommands(true)).includes('vscode.changes')) {
             try {
-                await vscode.commands.executeCommand('vscode.changes', 'Code Diff Tracker Review Snapshots', tokens.map(token => [
+                await vscode.commands.executeCommand('vscode.changes', t('Code Diff Tracker Review Snapshots'), tokens.map(token => [
                     vscode.Uri.file(token.filePath), this.snapshotUri(token, BASE_SCHEME), this.snapshotUri(token, CURRENT_SCHEME)
                 ]));
                 return { mode: 'multi-diff', count: tokens.length };
@@ -148,9 +149,9 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
             label: displayFileName(token.filePath), description: token.filePath, token
         })), {
             title: tokens.length > MAX_MULTI_DIFF_RESOURCES
-                ? 'Native Review opens up to 50 files together; choose one file'
-                : 'Multi Diff is unavailable on this host; choose a single-file Diff',
-            placeHolder: 'Choose a text change for Native Review'
+                ? t('Native Review opens up to 50 files together; choose one file')
+                : t('Multi Diff is unavailable on this host; choose a single-file Diff'),
+            placeHolder: t('Choose a text change for Native Review')
         });
         if (!selected) { return { mode: 'cancelled', count: tokens.length }; }
         if (!this.currentReview(selected.token)) { return { mode: 'unavailable', count: tokens.length }; }
@@ -176,7 +177,7 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
 
     private async applyFile(action: 'keep' | 'revert', context?: unknown): Promise<ActionResult> {
         const review = this.activeReview(context);
-        if (!review) { return this.refuse('Focus a current Native Review snapshot; stale or unproven views cannot be changed. Open a new review.'); }
+        if (!review) { return this.refuse(t('Focus a current Native Review snapshot; stale or unproven views cannot be changed. Open a new review.')); }
         return this.reportAction(await withReviewNavigation(this.tracker, review.token.filePath, () => (action === 'keep'
             ? this.tracker.keepAllChangesInFile(review.token.filePath, review.token)
             : this.tracker.revertFile(review.token.filePath, review.token))));
@@ -184,13 +185,13 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
 
     private async applyBlock(action: 'keep' | 'revert', context?: unknown): Promise<ActionResult> {
         const review = this.activeReview(context);
-        if (!review) { return this.refuse('Focus a current Native Review snapshot; stale or unproven views cannot be changed. Open a new review.'); }
+        if (!review) { return this.refuse(t('Focus a current Native Review snapshot; stale or unproven views cannot be changed. Open a new review.')); }
         const { editor, token } = review;
         // editor/context identifies a document, not an editor instance. Two
         // groups showing it can have different selections; never guess which.
         if (vscode.window.visibleTextEditors.filter(candidate =>
             candidate.document.uri.toString() === editor.document.uri.toString()).length > 1) {
-            return this.refuse('This snapshot is visible in multiple editors. Close the duplicate or use reviewed-file actions.');
+            return this.refuse(t('This snapshot is visible in multiple editors. Close the duplicate or use reviewed-file actions.'));
         }
         const selection = editor.selections.length === 1 ? editor.selections[0] : undefined;
         const blocks = selection && !selection.isEmpty ? this.tracker.getChangeBlocks(token.filePath).filter(block => {
@@ -204,7 +205,7 @@ export class NativeReviewAdapter implements vscode.Disposable, vscode.TextDocume
                     block.endLine < editor.document.lineCount));
         }) : [];
         if (blocks.length !== 1) {
-            return this.refuse('Select exactly one complete changed block, including whole lines. Partial, multiple, or deleted-line selections are unsupported; use reviewed-file actions instead.');
+            return this.refuse(t('Select exactly one complete changed block, including whole lines. Partial, multiple, or deleted-line selections are unsupported; use reviewed-file actions instead.'));
         }
         return this.reportAction(await withReviewNavigation(this.tracker, review.token.filePath, () => (action === 'keep'
             ? this.tracker.keepBlock(token.filePath, blocks[0].blockId, token)

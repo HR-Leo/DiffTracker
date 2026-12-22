@@ -1,3 +1,4 @@
+import { t, tr } from './l10n';
 import * as vscode from 'vscode';
 import * as Diff from 'diff';
 import { DiffTracker } from './diffTracker';
@@ -177,7 +178,7 @@ export class DecorationManager {
             if (anchorCurrentLine > 0 && anchorCurrentLine <= editor.document.lineCount) {
                 const lineIndex = anchorCurrentLine - 1;
                 const line = editor.document.lineAt(lineIndex);
-                const label = count === 1 ? '- 1 line deleted' : `- ${count} lines deleted`;
+                const label = count === 1 ? t('- 1 line deleted') : tr`- ${count} lines deleted`;
 
                 deletedBadgeRanges.push({
                     range: new vscode.Range(line.range.end, line.range.end),

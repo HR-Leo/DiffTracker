@@ -1,3 +1,4 @@
+import { t } from './l10n';
 import * as vscode from 'vscode';
 import { ActionResult, DiffTracker } from './diffTracker';
 
@@ -31,7 +32,7 @@ export async function withReviewNavigation(
         const next = candidates.find(candidate => tracker.getTrackedChange(candidate));
         if (next) {
             try { await vscode.commands.executeCommand('diffTracker.openDiffDefault', next, canOpen); }
-            catch { void vscode.window.showWarningMessage('Code Diff Tracker: Review completed, but the next file could not be opened.'); }
+            catch { void vscode.window.showWarningMessage(t('Code Diff Tracker: Review completed, but the next file could not be opened.')); }
         }
         return result;
     } finally { listener.dispose(); tabListener?.dispose(); groupListener?.dispose(); }

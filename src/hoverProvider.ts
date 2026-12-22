@@ -1,3 +1,4 @@
+import { t, tr } from './l10n';
 import * as vscode from 'vscode';
 import { DiffTracker } from './diffTracker';
 
@@ -45,28 +46,28 @@ export class DiffHoverProvider implements vscode.HoverProvider {
 
         const deletedTexts = deletedChangesForAnchor
             .filter(c => c.type === 'deleted' && c.oldText !== undefined)
-            .map(c => c.oldText === '' ? '(empty line)' : c.oldText as string);
+            .map(c => c.oldText === '' ? t('(empty line)') : c.oldText as string);
 
         const addedTexts = changesForLine
             .filter(c => c.type === 'added' && c.newText !== undefined)
-            .map(c => c.newText === '' ? '(empty line)' : c.newText as string);
+            .map(c => c.newText === '' ? t('(empty line)') : c.newText as string);
 
         const modifiedOld = changesForLine
             .filter(c => c.type === 'modified' && c.oldText !== undefined)
-            .map(c => c.oldText === '' ? '(empty line)' : c.oldText as string);
+            .map(c => c.oldText === '' ? t('(empty line)') : c.oldText as string);
 
         const modifiedNew = changesForLine
             .filter(c => c.type === 'modified' && c.newText !== undefined)
-            .map(c => c.newText === '' ? '(empty line)' : c.newText as string);
+            .map(c => c.newText === '' ? t('(empty line)') : c.newText as string);
 
         if (deletedTexts.length > 0) {
-            hoverText = `**Deleted (${deletedTexts.length} line(s)):**\n\`\`\`\n${deletedTexts.join('\n')}\n\`\`\``;
+            hoverText = tr`**Deleted (${deletedTexts.length} line(s)):**\n\`\`\`\n${deletedTexts.join('\n')}\n\`\`\``;
         } else if (modifiedOld.length > 0 || modifiedNew.length > 0) {
             const oldBlock = modifiedOld.length > 0 ? modifiedOld.join('\n') : '';
             const newBlock = modifiedNew.length > 0 ? modifiedNew.join('\n') : '';
             hoverText = `**Modified:**\n\n**Old:**\n\`\`\`\n${oldBlock}\n\`\`\`\n\n**New:**\n\`\`\`\n${newBlock}\n\`\`\``;
         } else if (addedTexts.length > 0) {
-            hoverText = `**Added (${addedTexts.length} line(s)):**\n\`\`\`\n${addedTexts.join('\n')}\n\`\`\``;
+            hoverText = tr`**Added (${addedTexts.length} line(s)):**\n\`\`\`\n${addedTexts.join('\n')}\n\`\`\``;
         }
 
         if (hoverText) {

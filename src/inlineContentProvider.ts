@@ -1,3 +1,4 @@
+import { t } from './l10n';
 import * as vscode from 'vscode';
 import { DiffTracker, TrackChangesEvent } from './diffTracker';
 import { createInlineDiffUri, toTrackedFilePath } from './utils/inlineDiffUri';
@@ -62,7 +63,7 @@ export class InlineContentProvider implements vscode.TextDocumentContentProvider
             return content;
         }
 
-        return '// Inline diff not available for: ' + filePath;
+        return t('// Inline diff not available for: ') + filePath;
     }
 
     public dispose() {

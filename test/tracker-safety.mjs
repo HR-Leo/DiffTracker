@@ -1,3 +1,4 @@
+import { englishL10n } from './english-l10n-fixture.mjs';
 import { registerEmptyWindowGit } from './empty-window-git.mjs';
 import { registerLargeFileReminders } from './large-file-reminders.mjs';
 import { registerIssue41SelectedOpaque } from './issue41-selected-opaque.mjs';
@@ -5686,6 +5687,7 @@ test('Issue #28 production pause producer and reactivation gate preserve one not
     let promptCount=0;
     const createHost=()=>{
         const sandbox={
+            ...englishL10n,
             context:{workspaceState},diffTracker:tracker,runningExtensionTests:false,recordingRequest:0,
             gitContextMonitor:{},
             vscode:{workspace:{getConfiguration:()=>({get:()=>true})},window:{showWarningMessage:()=>{

@@ -2,6 +2,9 @@
 # Keep includes shallow so nested .private/, logs and workspace files cannot match.
 **
 !package.json
+!package.nls.json
+!package.nls.zh-cn.json
+!l10n/*.json
 !README.md
 !README_CN.md
 !CHANGELOG.md

@@ -1,3 +1,4 @@
+import { englishL10n } from './english-l10n-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -54,7 +55,7 @@ function harness({ cross = 1, mixed = false, cancel = false, onConfirm, result, 
         resetUnknownBaseline: action('resetUnknownBaseline'),
         acknowledgeLargeFileReminder: action('acknowledgeLargeFileReminder')
     };
-    const sandbox = {
+    const sandbox = { ...englishL10n,
         diffTracker, displayFileName: value => value, refreshReview: () => { state.refreshes++; },
         reportBatch: (_label, value) => value, reportMixedBatch: (_label, value) => value,
         vscode: { workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) }, Uri: class {}, window: {
@@ -262,7 +263,7 @@ function findGitWiring(node) {
 }
 findGitWiring(source);
 assert.ok(providerInstall);
-const providerSandbox = { diffTracker: { setGitContextProvider: provider => { providerSandbox.provider = provider; } }, gitContextMonitor: undefined };
+const providerSandbox = { ...englishL10n, diffTracker: { setGitContextProvider: provider => { providerSandbox.provider = provider; } }, gitContextMonitor: undefined };
 vm.runInNewContext(ts.transpileModule(providerInstall, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, providerSandbox);
 assert.equal(providerSandbox.provider(), undefined);
 let ready = false;
@@ -283,7 +284,7 @@ for (const [reason, count, expected] of [
     ['Git changed between a named branch and detached HEAD', 1, /Keep \/ Accept and Revert remain blocked/]
 ]) {
     const prompts = [];
-    const sandbox = {
+    const sandbox = { ...englishL10n,
         path: { sep: '/' }, runningExtensionTests: false, recordingRequest: 0,
         gitPromptInFlight: new Set(), gitPromptShown: new Map(), persistGitPromptShown() {},
         diffTracker: {
@@ -312,7 +313,7 @@ console.log('PASS branch Keep UI: live monitor provider and eligible/unsafe Git 
 
 for (const recording of [false, true]) for (const enabled of [false, true]) {
     let observations = 0, prompts = 0;
-    const sandbox = { runningExtensionTests: false, recordingRequest: 0, gitPromptInFlight: new Set(), gitPromptShown: new Map(), persistGitPromptShown() {},
+    const sandbox = { ...englishL10n, runningExtensionTests: false, recordingRequest: 0, gitPromptInFlight: new Set(), gitPromptShown: new Map(), persistGitPromptShown() {},
         diffTracker: { getIsRecording: () => recording, observeGitContext: () => { observations++; return 'Git branch changed from main to next'; } },
         vscode: { workspace: { getConfiguration: () => ({ get: () => enabled }) }, window: { showWarningMessage: async () => { prompts++; } } } };
     vm.runInNewContext(ts.transpileModule(`const ${gitEventHandler}; globalThis.handle = handleGitContextEvent;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);
@@ -324,7 +325,7 @@ console.log('PASS branch prompt opt-in and stopped silence');
 
 for (const transition of ['stop', 'restart', 'disable']) {
     let answer, rebuilt = 0, recording = true, enabled = true;
-    const sandbox = { recordingRequest: 0, runningExtensionTests: false, gitPromptInFlight: new Set(), gitPromptShown: new Map(), persistGitPromptShown() {},
+    const sandbox = { ...englishL10n, recordingRequest: 0, runningExtensionTests: false, gitPromptInFlight: new Set(), gitPromptShown: new Map(), persistGitPromptShown() {},
         diffTracker: { getIsRecording: () => recording, observeGitContext: () => 'Git branch changed from main to next' },
         rebuildGitBaseline: async () => { rebuilt++; },
         vscode: { workspace: { getConfiguration: () => ({ get: () => enabled }) }, window: { showWarningMessage: () => new Promise(resolve => { answer = resolve; }) } } };
