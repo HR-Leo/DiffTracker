@@ -75,6 +75,9 @@ export class StatusBarManager {
             this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
             this.statusBarItem.command = 'diffTracker.manageMonitoringScope';
             this.statusBarItem.tooltip =
+                (this.diffTracker.getPendingMonitoringScope()
+                    ? t('Coverage checks are blocked by a pending scope. In Manage Monitoring Scope, choose Apply Saved Request or Restore Effective Configuration first.') + '\n'
+                    : '') +
                 tr`Monitoring coverage is limited for ${subtreeGaps.length} subtree(s). Click to review diagnostics and recovery options.` +
                 stoppedReviewHint;
             return;

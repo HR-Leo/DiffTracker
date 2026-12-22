@@ -1726,9 +1726,12 @@ export class DiffTracker {
         if (!this.isCurrentEpoch(epoch) || !this.isRecording || !this.snapshotInitialized || this.baselineBuilding ||
             this.recoveryBlocked || this.persistenceFailed || this.restoringEpoch !== undefined ||
             this.baselineTransaction || this.activeScopeApplications > 0 || this.gitContextPending ||
-            gitPaused() || this.workspaceContextChanged || this.pendingMonitoringScope ||
+            gitPaused() || this.workspaceContextChanged ||
             this.effectiveMonitoringScope.kind !== 'configured') {
             return `${operation} requires an active, ready configured scope with no pending scope, recovery or Git operation. Existing review and recording intent are unchanged.`;
+        }
+        if (this.pendingMonitoringScope) {
+            return 'Coverage checks are blocked by a pending scope. In Manage Monitoring Scope, choose Apply Saved Request or Restore Effective Configuration first.';
         }
         if (dirty()) { return `Save or discard unsaved editor changes before ${operation.toLowerCase()}ing observation coverage.`; }
         return undefined;
@@ -5886,7 +5889,15 @@ export class DiffTracker {
         return true;
     }
 
+    public getPendingMonitoringScope(): CanonicalMonitoringScope | undefined {
+        const effective = this.committedScopeDuringApply ?? this.effectiveMonitoringScope;
+        const pending = this.pendingMonitoringScope;
+        if (effective.kind !== 'configured' || !pending || pending.scopeRevision === effective.scopeRevision) { return undefined; }
+        return JSON.parse(JSON.stringify(pending)) as CanonicalMonitoringScope;
+    }
+
     public setPendingMonitoringScope(scope?: CanonicalMonitoringScope): void {
+        const previousRevision = this.pendingMonitoringScope?.scopeRevision;
         this.pendingMonitoringScope = scope
             ? JSON.parse(JSON.stringify(scope)) as CanonicalMonitoringScope
             : undefined;
@@ -5918,6 +5929,11 @@ export class DiffTracker {
                 this.setFileCoverageGap(filePath, 'pending-explicit-exclusion', reason);
                 this.markFileUnavailable(filePath, reason);
             }
+        }
+        // A saved request can block coverage checks without affecting any file.
+        // Notify the tree and status bar even when no review event was emitted.
+        if (previousRevision !== scope?.scopeRevision && this.coverageGaps.size > 0) {
+            this.emitTrackChangesEvent({});
         }
     }
 

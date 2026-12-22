@@ -44,6 +44,7 @@ const chinese: Readonly<Record<string, string>> = {
     "Save and Apply": "保存并应用",
     "Save Request Only": "仅保存范围请求",
     "Apply Saved Request": "应用已保存的请求",
+    "Coverage checks are paused. Choose Apply Saved Request to use the saved rules or Restore Effective Configuration to keep the current rules. Check any remaining warnings separately.": "暂时无法检查监听覆盖。要使用已保存的规则，请选择「应用已保存的请求」；要保留当前生效的规则，请选择「恢复有效配置」。若仍有告警，请单独检查。",
     "Reload": "重新加载",
     "Discard Draft and Reload": "放弃草稿并重新加载",
     "Review Settings Conflict": "审阅设置冲突",
