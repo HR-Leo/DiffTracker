@@ -1043,6 +1043,7 @@ export class DiffTracker {
     private importedDirectoryResumePromise?: Promise<void>;
     private ignoreMatchers = new Map<string, Ignore>();
     private ignoreRefreshVersion = 0;
+    private publishedIgnoreVersion?: number;
     private ignoreRefreshPromise: Promise<void> = Promise.resolve();
     private ignoreFingerprint?: string;
     private ignorePolicyRevision = 0;
@@ -7708,7 +7709,31 @@ export class DiffTracker {
         // Keep the durable uncertainty for a later re-include: the original
         // imported or deleted supplemental owner may no longer exist, even though
         // this subtree is explicitly excluded from the committed scope today.
-        return this.scopeExplicitlyExcludesDirectory(targetPath);
+        if (this.scopeExplicitlyExcludesDirectory(targetPath)) { return true; }
+
+        // An ordinary ignore can change without Apply. Only suspend directory
+        // observation evidence, never a failed control operation or file proof.
+        const record = {subtree:evidence};
+        if (!this.isSupplementalCoverageGap(record) && !this.isImportedDirectoryCoverageGap(record)) { return false; }
+        const scope = this.effectiveMonitoringScope;
+        if (scope.kind !== 'configured' || scope.mode !== 'rules' || this.committedScopeDuringApply ||
+            this.workspaceContextChanged || this.publishedIgnoreVersion !== this.ignoreRefreshVersion) { return false; }
+        const folder = this.owningWorkspaceFolderForTraversal(targetPath);
+        if (!folder || !scope.roots.some(root => root.uri === folder.uri.toString())) { return false; }
+        const relative = this.toPosixPath(path.relative(folder.uri.fsPath, targetPath));
+        if (!relative || !this.ignoreMatchers.get(folder.uri.fsPath)?.ignores(`${relative}/`)) { return false; }
+        // A descendant Include keeps its ancestors observable. Unknown identity
+        // and hard boundaries are not evidence that policy ignored this tree.
+        const decision = evaluateConfiguredScope(scope, this.workspaceRootIdentityForFolder(folder), relative, true, true);
+        if (decision.source !== 'ordinaryPolicy' || decision.monitored) { return false; }
+        if (this.getSupportedWorkspaceFolders().some(root => this.pathBelongsToRoot(root.uri.fsPath, targetPath))) { return false; }
+        for (const paths of [this.trackedChanges.keys(), this.retainedReviewPaths,
+            this.unresolvedBaselineFiles.keys(), this.largeFileReminders.keys()]) {
+            for (const file of paths) {
+                if (this.pathBelongsToRoot(file, targetPath)) { return false; }
+            }
+        }
+        return true;
     }
 
     private isDormantClearedStoppedImportRestartGap(targetPath: string, evidence: CoverageGapEvidence): boolean {
@@ -8323,7 +8348,11 @@ export class DiffTracker {
             this.schedulePersistState();
         }
         this.ignoreMatchers = matchers;
+        this.publishedIgnoreVersion = version;
         this.ignoreResultCache.clear();
+        if (changed && !this.baselineTransaction && this.restoringEpoch === undefined && this.coverageGaps.size > 0) {
+            this.emitTrackChangesEvent({fullRefresh:true});
+        }
         this.pruneIgnoredImportedDirectoryWatchers();
         await this.resumeImportedDirectoryWatchers(epoch, version);
         if (!this.isCurrentEpoch(epoch) || version !== this.ignoreRefreshVersion) { return; }
