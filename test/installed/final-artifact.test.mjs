@@ -204,6 +204,7 @@ function finalSummary(identity) {
         release: { ...RELEASE, entryHash: releasedEntryHash },
         results: PHASES.map(phase => ({ phase, status: 'passed', productionActivation: true,
             version: phase === 'released-prepare' ? '0.7.2' : identity.version,
+            vscodeVersion: phase === 'released-prepare' ? RELEASE.fixtureHostVersion : '1.151.1',
             entryHash: phase === 'released-prepare' ? releasedEntryHash : identity.entryHash }))
     };
 }
@@ -226,6 +227,8 @@ test('release evidence proves this artifact and all five ordered installed-exten
     mutate(value => { [value.results[0], value.results[1]] = [value.results[1], value.results[0]]; });
     for (let index = 0; index < PHASES.length; index++) {
         mutate(value => { value.results[index].status = 'failed'; });
+        mutate(value => { value.results[index].vscodeVersion = '1.80.2'; });
+        mutate(value => { delete value.results[index].vscodeVersion; });
         mutate(value => { value.results[index].version = '0.7.1'; });
         mutate(value => { value.results[index].entryHash = '4'.repeat(64); });
         mutate(value => { value.results[index].productionActivation = false; });

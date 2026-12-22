@@ -81,7 +81,13 @@ real `storageUri`; product state is read from the sibling extension storage in
 that same workspace. No test context, direct tracker construction, private
 product import, fake watcher, API interception or injected product command is used.
 
-Five sequential real VS Code processes use isolated temporary profiles:
+Five sequential real VS Code processes use isolated temporary profiles.
+The candidate always runs on current Ubuntu Stable. Only the official 0.7.2
+fixture-writing phase uses VS Code 1.148.0, the last observed passing host for
+that immutable package's shutdown. Running 0.7.2 on VS Code 1.151.1 can leave
+`session-state.unsaved` at exit; this gate does not claim that pairing is fixed.
+No exit assertion is skipped. The actual V3 session from 1.148.0 is read by the
+candidate on current Stable using the same workspace profile.
 
 1. Candidate first install: capture text/opaque baselines, externally edit both,
    and verify rendered pending reviews and the public text review/provider.
@@ -89,7 +95,7 @@ Five sequential real VS Code processes use isolated temporary profiles:
    offline text edit, observe a new external edit through production watchers,
    then stop through the public command and wait for persistence.
 3. Candidate stopped recovery: retain the stopped state and pending reviews.
-4. Official 0.7.2: establish text review and ordered Global legacy exclusion with
+4. Official 0.7.2 on VS Code 1.148.0: establish text review and ordered Global legacy exclusion with
    a negated exception; keep recording on exit, preserving actual V3 state.
 5. Same-ID candidate upgrade: preserve the actual workspace storage through
    installation, recover old text before-images, reconcile offline edits,
@@ -112,8 +118,8 @@ the gate; harness unit tests and packaging success are not installed acceptance.
 
 ## Boundaries
 
-This is Ubuntu Stable production activation across separate real VS Code
-processes. It is not a physical `Reload Window` menu test, Marketplace install,
+This is Ubuntu Stable candidate activation across separate real VS Code
+processes, with the historical host used only to seed the genuine upgrade input. It is not a physical `Reload Window` menu test, Marketplace install,
 all-platform upgrade matrix, crash/interrupted-write injection or proof of every
 migration format. Candidate opaque recovery is separate from released migration.
 Existing Windows/Ubuntu Stable and Ubuntu 1.80 development Host jobs, broader
