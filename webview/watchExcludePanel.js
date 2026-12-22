@@ -1,5 +1,7 @@
 (() => {
   const vscode = acquireVsCodeApi();
+  const messages = JSON.parse(document.getElementById('difftracker-webview-l10n')?.getAttribute?.('content') || '{}');
+  const t = key => Object.prototype.hasOwnProperty.call(messages, key) ? messages[key] : key;
   const mode = document.getElementById('mode');
   const includes = document.getElementById('includes');
   const excludes = document.getElementById('excludes');
@@ -38,9 +40,9 @@
   const updateDraftNotice = () => {
     const conflict=dirty && currentVersion && baseVersion!==currentVersion;
     document.getElementById('review-conflict').disabled=busy || !conflict;
-    document.getElementById('draft-state').textContent=busy?'Monitoring-scope action in progress…'
-      : conflict?'Workspace settings changed. Your draft is preserved. Review Settings Conflict to keep it, or explicitly discard it and reload.'
-        : dirty?'Unsaved draft. Save and Apply completes the scope change; Save Request Only leaves it pending.':'Editor matches the saved monitoring request.';
+    document.getElementById('draft-state').textContent=busy?t('Monitoring-scope action in progress…')
+      : conflict?t('Workspace settings changed. Your draft is preserved. Review Settings Conflict to keep it, or explicitly discard it and reload.')
+        : dirty?t('Unsaved draft. Save and Apply completes the scope change; Save Request Only leaves it pending.'):t('Editor matches the saved monitoring request.');
   };
   const setBusy = value => {busy=value;for(const control of controls)control.disabled=value;updateDraftNotice();updateLifecycleControls();syncSuffixControls();};
   if (dirty) {
@@ -58,8 +60,12 @@
   const markDraftChanged = () => {dirty=true;draftRevision++;publishDraft();};
 
   const parseArray = (value, label) => {
-    const parsed = JSON.parse(value || '[]');
-    if (!Array.isArray(parsed)) throw new Error(label + ' must be a JSON array');
+    let parsed;
+    try { parsed = JSON.parse(value || '[]'); } catch (error) {
+      if (t('Invalid JSON') === 'Invalid JSON') throw error;
+      throw new Error(label + '：' + t('Invalid JSON') + ' (' + String(error) + ')');
+    }
+    if (!Array.isArray(parsed)) throw new Error(label + t(' must be a JSON array'));
     return parsed;
   };
 
@@ -77,10 +83,10 @@
   const syncSuffixControls = () => {
     let extensions;
     try {
-      extensions = new Set(parseArray(excludes.value,'Excludes').map(ruleExtension).filter(Boolean));
+      extensions = new Set(parseArray(excludes.value,t('Excludes')).map(ruleExtension).filter(Boolean));
       suffixStatus.textContent = '';
     } catch {
-      suffixStatus.textContent = 'Fix the Explicit excludes JSON to use these controls. Your draft is unchanged.';
+      suffixStatus.textContent = t('Fix the Explicit excludes JSON to use these controls. Your draft is unchanged.');
     }
     const blocked = busy || !initialized || !extensions;
     for (const [suffix, field] of presets) {
@@ -104,11 +110,11 @@
   const editSuffix = (suffix, exclude) => {
     if (busy || !initialized) return false;
     if (!isExtension(suffix)) {
-      suffixStatus.textContent = 'Enter one file extension, such as .csv or .tar.gz. Do not enter paths or wildcards.';
+      suffixStatus.textContent = t('Enter one file extension, such as .csv or .tar.gz. Do not enter paths or wildcards.');
       return false;
     }
     try {
-      const rules = parseArray(excludes.value,'Excludes');
+      const rules = parseArray(excludes.value,t('Excludes'));
       if (rules.some(rule => ruleExtension(rule) === suffix) !== exclude) {
         const updated = exclude ? [...rules, {scope:'all',pattern:patternFor(suffix)}]
           : rules.filter(rule => ruleExtension(rule) !== suffix);
@@ -148,7 +154,7 @@
     if (busy) return;
     try {
       const request = {command,mode:mode.value,
-        includes:parseArray(includes.value,'Includes'),excludes:parseArray(excludes.value,'Excludes'),
+        includes:parseArray(includes.value,t('Includes')),excludes:parseArray(excludes.value,t('Excludes')),
         baseVersion,draftRevision,actionId:++actionId};
       activeAction = request.actionId;
       setBusy(true);
@@ -181,7 +187,7 @@
   document.getElementById('review-conflict').addEventListener('click', () => submitAction('reviewConflict'));
   document.getElementById('dismiss').addEventListener('click', () => vscode.postMessage({ command: 'dismissConsent' }));
   document.getElementById('test-btn').addEventListener('click', () => {
-    testResult.textContent = 'Testing…';
+    testResult.textContent = t('Testing…');
     vscode.postMessage({ command: 'testPath', testPath: testInput.value.trim() });
   });
 
@@ -213,7 +219,7 @@
       currentRoots=message.requestRoots;
       lifecycle=message.lifecycle;
       document.getElementById('lifecycle-status').textContent=lifecycle?.blocker?.reason ||
-        (lifecycle?.settingsWritePending?'A scope settings write is still pending. Wait for it to finish.':lifecycle?.scopeActionPending?'A monitoring scope action is in progress. Wait for it to finish.':lifecycle?.controllerDisposed?'This Monitoring Scope controller is closed. Reopen it after reloading the window.':'No lifecycle blocker.');
+        (lifecycle?.settingsWritePending?t('A scope settings write is still pending. Wait for it to finish.'):lifecycle?.scopeActionPending?t('A monitoring scope action is in progress. Wait for it to finish.'):lifecycle?.controllerDisposed?t('This Monitoring Scope controller is closed. Reopen it after reloading the window.'):t('No lifecycle blocker.'));
       document.getElementById('migration-status').textContent=message.migration?.reason || '';
       updateLifecycleControls();
       if (!initialized || (!dirty && !busy)) {
@@ -260,7 +266,7 @@
       status.textContent = JSON.stringify(message.outcome,null,2);
     }
     if (message.command === 'testResult') {
-      testResult.textContent = message.reason || (message.ignored ? 'Ignored' : 'Monitored');
+      testResult.textContent = message.reason || (message.ignored ? t('Ignored') : t('Monitored'));
     }
   });
 

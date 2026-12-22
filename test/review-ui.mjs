@@ -1,3 +1,4 @@
+import { englishL10n, readEnglishManifest } from './english-l10n-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -318,10 +319,10 @@ await test('coverage diagnostics expose distinct guarded Check and Rebuild actio
     assert.match(row.tooltip,/Check Observation Coverage/);
     assert.match(row.tooltip,/Rebuild Observation Coverage/);
     assert.match(row.tooltip,/Neither operation replaces original review baselines/);
-    const manifest=JSON.parse(fs.readFileSync('package.json','utf8'));
+    const manifest=readEnglishManifest();
     const commands=new Map(manifest.contributes.commands.map(command=>[command.command,command]));
-    assert.equal(commands.get('diffTracker.recheckObservationCoverage').title,'Check Observation Coverage');
-    assert.equal(commands.get('diffTracker.rebuildObservationCoverage').title,'Rebuild Observation Coverage');
+    assert.equal(commands.get('diffTracker.recheckObservationCoverage').title, 'Check Observation Coverage');
+    assert.equal(commands.get('diffTracker.rebuildObservationCoverage').title, 'Rebuild Observation Coverage');
     assert.equal(commands.get('diffTracker.clearDiffs').title,'Clear Pending Diffs');
     assert.equal(commands.get('diffTracker.clearDiffs').icon,'$(clear-all)');
     const menus=manifest.contributes.menus['view/item/context'];
@@ -355,7 +356,7 @@ await test('subtree coverage diagnostics are visible and actionable without beco
     assert.equal(diagnostic.children[0].command.command, 'diffTracker.manageMonitoringScope');
     assert.equal(diagnostic.children[0].contextValue, 'coverageDiagnosticSubtree');
     assert.equal(diagnostic.children[0].coveragePath, '/workspace/imported-tree');
-    const manifest = JSON.parse(fs.readFileSync('package.json','utf8'));
+    const manifest = readEnglishManifest();
     const menu = manifest.contributes.menus['view/item/context'].find(entry =>
         entry.command === 'diffTracker.excludeCoverageSubtree' &&
         entry.when.endsWith('viewItem == coverageDiagnosticSubtree'));
@@ -413,7 +414,7 @@ for (const coverageLimited of [false, true]) {
         assert.match(item.tooltip, /Already-open Live File diffs still show the working file, including later edits/);
         assert.match(item.tooltip, /right-click a changed file in Change Recording and choose Open Native Review Snapshot/);
         assert.equal(item.command, coverageLimited ? 'diffTracker.manageMonitoringScope' : 'diffTracker.toggleRecording');
-        const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+        const manifest = readEnglishManifest();
         assert.equal(manifest.contributes.commands.find(command => command.command === 'diffTracker.nativeReview.openFile').title,
             'Open Native Review Snapshot', 'the instruction names an existing command exactly');
         assert.ok(manifest.contributes.menus['view/item/context'].some(entry =>
@@ -440,7 +441,7 @@ for (const [command, contextValue] of [
     ['diffTracker.resetUnknownBaseline', 'unknownFile']
 ]) {
     await test(`${command} has distinct scoped hover and right-click contributions`, () => {
-        const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+        const manifest = readEnglishManifest();
         const entries = manifest.contributes.menus['view/item/context']
             .filter(item => item.command === command &&
                 item.when === `view == diffTracker.changesView && viewItem == ${contextValue}`);
@@ -746,7 +747,7 @@ function monitoringScopeCommandHarness() {
     vm.runInNewContext(ts.transpileModule(code, {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
     }).outputText, {
-        fs, vscode: h.vscode, WatchExcludePanel, diffTracker: h.tracker,
+        ...englishL10n, fs, vscode: h.vscode, WatchExcludePanel, diffTracker: h.tracker,
         monitoringScopeController: h.controller,
         context: { extensionUri: { fsPath: '/extension' }, subscriptions: [] },
         settingsTreeDataProvider: { refresh() {} }
@@ -1503,7 +1504,7 @@ await test('review tree exposes versioned Unknown Reset, text Accept and bounded
         assert.deepEqual(Array.from(folder.reviewEntries,entry=>entry.filePath).sort(),paths.sort());
         assert.equal(folder.reviewEntries.filter(entry=>entry.reviewToken).length,1);
         assert.equal(folder.reviewEntries.filter(entry=>entry.opaqueReviewToken).length,1);
-        const manifest=JSON.parse(fs.readFileSync('package.json','utf8'));
+        const manifest=readEnglishManifest();
         const menus=manifest.contributes.menus['view/item/context'];
         for(const command of ['diffTracker.acceptFolderText','diffTracker.revertFolderText','diffTracker.acknowledgeFolderOpaque']){
             assert.ok(menus.some(item=>item.command===command&&item.when.includes('reviewFolder')),
@@ -1563,7 +1564,7 @@ await test('acknowledged large-file reminder retains an old-review row without a
 });
 
 await test('large-file reminders expose only reminder dismissal and inspection; retained rows are inspect-only', () => {
-    const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    const manifest = readEnglishManifest();
     const entries = manifest.contributes.menus['view/item/context'];
     for (const [contextValue, expected] of [
         ['largeFileReminder', ['diffTracker.acknowledgeLargeFileReminder', 'diffTracker.showWebviewDiff']],
@@ -2021,7 +2022,7 @@ function commandHarness(options={}) {
         isReady:()=>{state.archiveEvents.push('ready');return state.gitReady;},
         getSnapshots:()=>{state.archiveEvents.push('snapshots');return state.gitSnapshots;}
     };
-    sandbox={savedSessionRecoveryAction:false,monitoringScopeController:{hasActiveScopeAction:()=>state.scopeActionPending??false,getRequestVersion:()=>state.requestVersion??'request-1',reconcileRequestedScope:()=>{state.reconciledVersions??=[];state.reconciledVersions.push(state.requestVersion);},getStatus:()=>state.scopeStatus??({requested:{ok:true},expansionReasons:[],consented:true,effective:{kind:'legacyV3'},workspaceRequestPresent:false})},recordingRequest:0,vscode,diffTracker:tracker,displayFileName:path.basename,context:{extensionUri:{}},WebviewDiffPanel:{createOrShow:()=>state.panels++},
+    sandbox={...englishL10n,savedSessionRecoveryAction:false,monitoringScopeController:{hasActiveScopeAction:()=>state.scopeActionPending??false,getRequestVersion:()=>state.requestVersion??'request-1',reconcileRequestedScope:()=>{state.reconciledVersions??=[];state.reconciledVersions.push(state.requestVersion);},getStatus:()=>state.scopeStatus??({requested:{ok:true},expansionReasons:[],consented:true,effective:{kind:'legacyV3'},workspaceRequestPresent:false})},recordingRequest:0,vscode,diffTracker:tracker,displayFileName:path.basename,context:{extensionUri:{}},WebviewDiffPanel:{createOrShow:()=>state.panels++},
         settingsTreeDataProvider:{refresh(){}},refreshChangesTree:()=>{},decorationManager:{clearAllDecorations:()=>{}},
         setRecordingContext:value=>{state.archiveEvents.push('setRecordingContext');state.recordingContexts.push(value);},
         gitContextMonitor,refreshReview:()=>{state.archiveEvents.push('refresh');state.reviewRefreshes++;},console};
@@ -2115,7 +2116,7 @@ await test('WebView toolbar choices survive refresh and file navigation; reopeni
     reopened.dispose();
 });
 await test('WebView settings have matching manifest defaults and sidebar controls', async () => {
-    const properties = JSON.parse(fs.readFileSync('package.json', 'utf8')).contributes.configuration.properties;
+    const properties = readEnglishManifest().contributes.configuration.properties;
     assert.deepEqual(properties['diffTracker.webviewDiffStyle'].enum, ['split', 'unified']);
     for (const [key, expected] of [['webviewDiffStyle', 'split'], ['webviewWordWrap', false], ['webviewExpandUnchanged', false]]) {
         assert.equal(properties[`diffTracker.${key}`].default, expected);
@@ -2201,7 +2202,7 @@ await test('settings picker exposes Native Review while preserving manifest valu
     assert.deepEqual(h.state.updates,[['defaultOpenMode','nativeReview',1]]);
     assert.deepEqual(Array.from(h.state.pickerItems,item=>item.value),
         ['webview','inline','sideBySide','original','splitOriginalWebview','nativeReview']);
-    const properties=JSON.parse(fs.readFileSync('package.json','utf8')).contributes.configuration.properties;
+    const properties=readEnglishManifest().contributes.configuration.properties;
     assert.equal(properties['diffTracker.defaultOpenMode'].default,'webview');
     assert.deepEqual(properties['diffTracker.defaultOpenMode'].enum,
         ['webview','inline','sideBySide','original','splitOriginalWebview','nativeReview']);
@@ -2329,7 +2330,7 @@ await test('successful recording start captures ready Git context and reports th
 
 await test('Restore Archived Git Review is registered once and discoverable in the command palette', () => {
     const h = commandHarness();
-    const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    const manifest = readEnglishManifest();
     const contributions = manifest.contributes.commands.filter(item => item.command === archiveRestoreCommand);
     assert.equal(contributions.length, 1);
     assert.equal(contributions[0].title, 'Restore Archived Git Review');
@@ -2539,7 +2540,7 @@ await test('workspace document lookups distinguish file working documents from v
     assert.deepEqual(offenders,[]);
 });
 await test('opaque exposes Acknowledge and unknown exposes explicit Baseline Reset plus inspection',()=>{
-    const manifest=JSON.parse(fs.readFileSync('package.json','utf8'));
+    const manifest=readEnglishManifest();
     const items=manifest.contributes.menus['view/item/context'];
     const opaqueCommands=items
         .filter(item=>(item.when??'').includes('viewItem == opaqueFile'))
@@ -2674,7 +2675,7 @@ for(const mode of ['original','inline','splitOriginalWebview','sideBySide','nati
     }visit(source);
     h.vscode.Uri.file=value=>({fsPath:value,with:fields=>({fsPath:value,...fields})});
     h.tracker.getIsRecording=()=>true;
-    const sandbox={vscode:h.vscode,displayFileName:path.basename,extractFilePath:value=>value,getDefaultOpenMode:()=>mode,isDeletedReview:()=>false,
+    const sandbox={...englishL10n,vscode:h.vscode,displayFileName:path.basename,extractFilePath:value=>value,getDefaultOpenMode:()=>mode,isDeletedReview:()=>false,
         createInlineDiffUri:value=>value,decorationManager:{updateDecorations(){}},WebviewDiffPanel:{createOrShow(){shown++;}},
         context:{extensionUri:{}},diffTracker:h.tracker};
     vm.runInNewContext(ts.transpileModule(`globalThis.callbacks={${entries.join(',')}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);

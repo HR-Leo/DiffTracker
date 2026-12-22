@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { englishL10n } from './english-l10n-fixture.mjs';
 import { createLegacyEffectiveScope, validateAndCanonicalizeScope } from '../out/monitoringScope.js';
 
 // Execute production command/event wiring with the real tracker. Only UI and
@@ -17,6 +18,7 @@ visit(source);
 function wiring(tracker, vscode, snapshot) {
     const prompts = [];
     const sandbox = {
+        ...englishL10n,
         diffTracker: tracker, runningExtensionTests: false, restoreOutcome: 'restored',
         gitPromptInFlight: new Set(), gitPromptShown: new Map(), persistGitPromptShown() {},
         refreshReview() {}, recordingRequest: 0,

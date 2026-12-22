@@ -1,3 +1,4 @@
+import { t } from './l10n';
 import * as vscode from 'vscode';
 import { DiffTracker, TrackChangesEvent } from './diffTracker';
 
@@ -60,7 +61,7 @@ export class OriginalContentProvider implements vscode.TextDocumentContentProvid
             return originalContent;
         }
 
-        return '// Original content not available';
+        return t('// Original content not available');
     }
 
     public dispose() {

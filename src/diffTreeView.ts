@@ -1,3 +1,4 @@
+import { localizeReason, t, tr } from './l10n';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { displayFileName, workspaceDisplayParts } from './utils/displayPath';
@@ -40,55 +41,55 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             }
 
             if (changes.length === 0) {
-                const emptyItem = new TreeItem('No changes tracked', vscode.TreeItemCollapsibleState.None);
-                emptyItem.description = this.diffTracker.getIsRecording() ? 'Make some edits...' : 'Start recording to track changes';
+                const emptyItem = new TreeItem(t('No changes tracked'), vscode.TreeItemCollapsibleState.None);
+                emptyItem.description = this.diffTracker.getIsRecording() ? t('Make some edits...') : t('Start recording to track changes');
                 return Promise.resolve([...items, emptyItem]);
             }
 
             const counts = this.countReviewKinds(changes);
-            const summary = new TreeItem('Pending Review', vscode.TreeItemCollapsibleState.None);
+            const summary = new TreeItem(t('Pending Review'), vscode.TreeItemCollapsibleState.None);
             summary.iconPath = new vscode.ThemeIcon('list-tree');
             const reminders = [
-                counts.reminder ? `${counts.reminder} large-file reminder(s)` : '',
-                counts.retained ? `${counts.retained} retained review(s)` : ''
+                counts.reminder ? tr`${counts.reminder} large-file reminder(s)` : '',
+                counts.retained ? tr`${counts.retained} retained review(s)` : ''
             ].filter(Boolean);
-            summary.description = [`${counts.text} text · ${counts.opaque} read-only · ${counts.unknown} unknown`, ...reminders].join(' · ');
-            summary.tooltip = `${changes.length} pending file(s): ${counts.text} text-reviewable, ${counts.opaque} read-only opaque, ${counts.unknown} unknown` +
+            summary.description = [tr`${counts.text} text · ${counts.opaque} read-only · ${counts.unknown} unknown`, ...reminders].join(' · ');
+            summary.tooltip = tr`${changes.length} pending file(s): ${counts.text} text-reviewable, ${counts.opaque} read-only opaque, ${counts.unknown} unknown` +
                 (reminders.length ? `; ${reminders.join('; ')}` : '');
             items.push(summary);
 
             if (reviewTokens.length > 0) {
-                const revertButton = new TreeItem('Revert Text Changes', vscode.TreeItemCollapsibleState.None);
+                const revertButton = new TreeItem(t('Revert Text Changes'), vscode.TreeItemCollapsibleState.None);
                 revertButton.command = {
                     command: 'diffTracker.revertAllChanges',
-                    title: 'Revert Text Changes',
+                    title: t('Revert Text Changes'),
                 };
                 revertButton.iconPath = new vscode.ThemeIcon('discard');
-                revertButton.tooltip = `Restore ${reviewTokens.length} text-reviewable file(s); read-only and unknown entries remain pending`;
-                revertButton.description = `${reviewTokens.length} text file(s)`;
+                revertButton.tooltip = tr`Restore ${reviewTokens.length} text-reviewable file(s); read-only and unknown entries remain pending`;
+                revertButton.description = tr`${reviewTokens.length} text file(s)`;
                 items.push(revertButton);
 
             }
             if (reviewTokens.length > 0 || opaqueReviewTokens.length > 0) {
-                const keepButton = new TreeItem('Accept / Acknowledge Changes', vscode.TreeItemCollapsibleState.None);
+                const keepButton = new TreeItem(t('Accept / Acknowledge Changes'), vscode.TreeItemCollapsibleState.None);
                 keepButton.command = {
                     command: 'diffTracker.keepAllChanges',
-                    title: 'Accept / Acknowledge Changes'
+                    title: t('Accept / Acknowledge Changes')
                 };
                 keepButton.iconPath = new vscode.ThemeIcon('check');
-                keepButton.tooltip = `Accept ${reviewTokens.length} text file(s), acknowledge ${opaqueReviewTokens.length} read-only file(s); unknown entries remain pending`;
-                keepButton.description = `${reviewTokens.length} text · ${opaqueReviewTokens.length} read-only`;
+                keepButton.tooltip = tr`Accept ${reviewTokens.length} text file(s), acknowledge ${opaqueReviewTokens.length} read-only file(s); unknown entries remain pending`;
+                keepButton.description = tr`${reviewTokens.length} text · ${opaqueReviewTokens.length} read-only`;
                 items.push(keepButton);
             }
 
             if (unknownReviewTokens.length > 0) {
-                const reset = new TreeItem('Reset All Unknown Baselines', vscode.TreeItemCollapsibleState.None);
+                const reset = new TreeItem(t('Reset All Unknown Baselines'), vscode.TreeItemCollapsibleState.None);
                 reset.iconPath = new vscode.ThemeIcon('refresh');
-                reset.description = `${unknownReviewTokens.length} unknown file(s)`;
-                reset.tooltip = 'Explicitly discard unknown history and establish reliable current-state baselines for eligible files. No workspace files are modified.';
+                reset.description = tr`${unknownReviewTokens.length} unknown file(s)`;
+                reset.tooltip = t('Explicitly discard unknown history and establish reliable current-state baselines for eligible files. No workspace files are modified.');
                 reset.command = {
                     command: 'diffTracker.resetAllUnknownBaselines',
-                    title: 'Reset All Unknown Baselines',
+                    title: t('Reset All Unknown Baselines'),
                     arguments: [unknownReviewTokens]
                 };
                 items.push(reset);
@@ -115,10 +116,10 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
 
     private createCoverageDiagnosticItem(diagnostics: SubtreeCoverageDiagnostic[]): TreeItem {
         const recheckBlocker = this.diffTracker.getObservationCoverageRecheckBlocker();
-        const item = new TreeItem('Monitoring Coverage Limited', vscode.TreeItemCollapsibleState.Expanded);
+        const item = new TreeItem(t('Monitoring Coverage Limited'), vscode.TreeItemCollapsibleState.Expanded);
         item.iconPath = new vscode.ThemeIcon('warning');
-        item.description = `${diagnostics.length} subtree(s)`;
-        item.tooltip = 'Some monitored directories do not have complete observation coverage. Expand for details or open monitoring scope management.';
+        item.description = tr`${diagnostics.length} subtree(s)`;
+        item.tooltip = t('Some monitored directories do not have complete observation coverage. Expand for details or open monitoring scope management.');
 
         item.children = diagnostics.map(diagnostic => {
             const relative = this.toWorkspaceRelative(diagnostic.targetPath).join('/');
@@ -128,12 +129,12 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             child.coveragePath = diagnostic.targetPath;
             child.description = diagnostic.reasonCode;
             const recovery = recheckBlocker
-                ? `${recheckBlocker}\nOpen Manage Monitoring Scope to review this requirement.`
-                : 'To check existing observation owners, use Check Observation Coverage. To force a clean watcher-owner handoff and bounded replay, use Rebuild Observation Coverage. Neither operation replaces original review baselines or pending diffs.';
-            child.tooltip = `${diagnostic.targetPath}\n${diagnostic.reason}\n${recovery}\nTo stop monitoring, right-click or use the inline action to save and apply a narrow exclusion. Affected pending reviews require confirmation.`;
+                ? tr`${localizeReason(recheckBlocker)}\nOpen Manage Monitoring Scope to review this requirement.`
+                : t('To check existing observation owners, use Check Observation Coverage. To force a clean watcher-owner handoff and bounded replay, use Rebuild Observation Coverage. Neither operation replaces original review baselines or pending diffs.');
+            child.tooltip = tr`${diagnostic.targetPath}\n${localizeReason(diagnostic.reason)}\n${recovery}\nTo stop monitoring, right-click or use the inline action to save and apply a narrow exclusion. Affected pending reviews require confirmation.`;
             child.command = {
                 command: 'diffTracker.manageMonitoringScope',
-                title: 'Manage Monitoring Scope'
+                title: t('Manage Monitoring Scope')
             };
             return child;
         });
@@ -144,34 +145,34 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
         const state = this.diffTracker.getBaselineState();
 
         if (state === 'idle') {
-            const item = new TreeItem('Start Recording', vscode.TreeItemCollapsibleState.None);
+            const item = new TreeItem(t('Start Recording'), vscode.TreeItemCollapsibleState.None);
             item.command = {
                 command: 'diffTracker.startRecording',
-                title: 'Start Recording'
+                title: t('Start Recording')
             };
             item.iconPath = new vscode.ThemeIcon('record');
-            item.tooltip = 'Start tracking file changes';
+            item.tooltip = t('Start tracking file changes');
             return item;
         }
 
-        const item = new TreeItem('Recording', vscode.TreeItemCollapsibleState.None);
+        const item = new TreeItem(t('Recording'), vscode.TreeItemCollapsibleState.None);
         item.command = {
             command: 'diffTracker.stopRecording',
-            title: 'Stop Recording'
+            title: t('Stop Recording')
         };
         item.iconPath = state === 'building'
             ? new vscode.ThemeIcon('sync~spin')
             : new vscode.ThemeIcon('circle-filled');
-        item.description = state === 'building' ? 'Starting...' : 'On';
+        item.description = state === 'building' ? t('Starting...') : t('On');
         item.tooltip = state === 'building'
-            ? 'Recording started. Baseline is initializing...'
-            : 'Recording is active. Click to stop recording.';
+            ? t('Recording started. Baseline is initializing...')
+            : t('Recording is active. Click to stop recording.');
         return item;
     }
 
     private createFileItem(fileDiff: FileDiff): TreeItem {
         const fileName = displayFileName(fileDiff.filePath);
-        const displayName = fileDiff.isDeleted ? `${fileName} [Deleted]` : fileName;
+        const displayName = fileDiff.isDeleted ? tr`${fileName} [Deleted]` : fileName;
         const item = new TreeItem(displayName, vscode.TreeItemCollapsibleState.None);
         const reviewKind = this.reviewKindOf(fileDiff);
         item.filePath = fileDiff.filePath;
@@ -186,54 +187,54 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             const reminder = fileDiff.largeFileReminder;
             item.largeFileReminderToken = this.diffTracker.getLargeFileReminderToken(fileDiff.filePath);
             item.description = reminder.pending
-                ? `Large-file reminder · ${reminder.currentExists ? 'Metadata' : 'Deleted'}${reminder.currentSize !== undefined ? ` · ${this.formatBytes(reminder.currentSize)}` : ''}`
-                : 'Prior review retained · Reminder acknowledged';
+                ? tr`Large-file reminder · ${reminder.currentExists ? t('Metadata') : t('Deleted')}${reminder.currentSize !== undefined ? ` · ${this.formatBytes(reminder.currentSize)}` : ''}`
+                : t('Prior review retained · Reminder acknowledged');
             item.iconPath = new vscode.ThemeIcon('info');
             item.contextValue = reminder.pending ? 'largeFileReminder' : 'retainedLargeFileReview';
-            item.tooltip += '\nLarge-file metadata only; content was not compared. Same-size content edits are not detected.';
+            item.tooltip += t('\nLarge-file metadata only; content was not compared. Same-size content edits are not detected.');
             item.tooltip += reminder.pending
-                ? '\nAcknowledge dismisses this reminder only. It preserves prior review evidence and Undo.'
-                : '\nThe reminder was acknowledged. Prior review evidence and Undo are still retained.';
-            if (reminder.retainedReview) { item.tooltip += '\nThe prior review remains pending; no content baseline was accepted.'; }
+                ? t('\nAcknowledge dismisses this reminder only. It preserves prior review evidence and Undo.')
+                : t('\nThe reminder was acknowledged. Prior review evidence and Undo are still retained.');
+            if (reminder.retainedReview) { item.tooltip += t('\nThe prior review remains pending; no content baseline was accepted.'); }
             item.command = {
                 command: 'diffTracker.showWebviewDiff',
-                title: 'Inspect Large-file Reminder',
+                title: t('Inspect Large-file Reminder'),
                 arguments: [item]
             };
         } else if (reviewKind === 'opaque') {
-            const state = fileDiff.isDeleted ? 'Deleted' : fileDiff.baselineExists === false ? 'Added' : 'Changed';
-            item.description = `Read-only · ${state}${fileDiff.currentSize !== undefined ? ` · ${this.formatBytes(fileDiff.currentSize)}` : ''}`;
+            const state = fileDiff.isDeleted ? t('Deleted') : fileDiff.baselineExists === false ? t('Added') : t('Changed');
+            item.description = tr`Read-only · ${state}${fileDiff.currentSize !== undefined ? ` · ${this.formatBytes(fileDiff.currentSize)}` : ''}`;
             item.iconPath = new vscode.ThemeIcon('file-binary');
             item.contextValue = 'opaqueFile';
-            item.tooltip += `\nRead-only file review\n${fileDiff.reviewReason ?? 'Content is not text-reviewable'}`;
+            item.tooltip += tr`\nRead-only file review\n${localizeReason(fileDiff.reviewReason) ?? t('Content is not text-reviewable')}`;
             item.tooltip += this.identityTooltip(fileDiff);
             item.command = {
                 command: 'diffTracker.showWebviewDiff',
-                title: 'Inspect Read-only Change',
+                title: t('Inspect Read-only Change'),
                 arguments: [item]
             };
         } else if (reviewKind === 'unknown') {
-            const reason = fileDiff.reviewReason ?? fileDiff.unavailableReason ?? 'Review evidence is incomplete';
-            item.description = `Unknown · ${reason}`;
+            const reason = localizeReason(fileDiff.reviewReason ?? fileDiff.unavailableReason ?? t('Review evidence is incomplete'));
+            item.description = tr`Unknown · ${reason}`;
             item.iconPath = new vscode.ThemeIcon('warning');
             item.contextValue = 'unknownFile';
-            item.tooltip += `\nReview status unknown\n${reason}`;
+            item.tooltip += tr`\nReview status unknown\n${reason}`;
             item.command = {
                 command: 'diffTracker.showWebviewDiff',
-                title: 'Inspect Unknown Change',
+                title: t('Inspect Unknown Change'),
                 arguments: [item]
             };
         } else {
             const sourceNote = fileDiff.sourceNote && vscode.workspace.getConfiguration('diffTracker').get<boolean>('enableSourceTracking',false)
                 ? fileDiff.sourceNote : undefined;
-            item.description = sourceNote ? 'Source uncertain' : undefined;
+            item.description = sourceNote ? t('Source uncertain') : undefined;
             item.iconPath = vscode.ThemeIcon.File;
             item.contextValue = 'changedFile';
-            item.tooltip += fileDiff.isDeleted ? '\nDeleted from disk' : '';
-            if (sourceNote) { item.tooltip += `\n${sourceNote}`; }
+            item.tooltip += fileDiff.isDeleted ? t('\nDeleted from disk') : '';
+            if (sourceNote) { item.tooltip += `\n${localizeReason(sourceNote)}`; }
             item.command = {
                 command: 'diffTracker.openDiffDefault',
-                title: 'Open Diff',
+                title: t('Open Diff'),
                 arguments: [item]
             };
         }
@@ -262,12 +263,12 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
 
     private identityTooltip(fileDiff: FileDiff): string {
         const lines: string[] = [];
-        lines.push(`\nBaseline: ${fileDiff.baselineExists === false ? 'missing' : 'exists'}`);
+        lines.push(tr`\nBaseline: ${fileDiff.baselineExists === false ? t('missing') : t('exists')}`);
         if (fileDiff.baselineSize !== undefined) { lines.push(` · ${this.formatBytes(fileDiff.baselineSize)}`); }
-        if (fileDiff.baselineFingerprint) { lines.push(`\nBaseline SHA-256: ${fileDiff.baselineFingerprint}`); }
-        lines.push(`\nCurrent: ${fileDiff.currentExists === false ? 'missing' : 'exists'}`);
+        if (fileDiff.baselineFingerprint) { lines.push(tr`\nBaseline SHA-256: ${fileDiff.baselineFingerprint}`); }
+        lines.push(tr`\nCurrent: ${fileDiff.currentExists === false ? t('missing') : t('exists')}`);
         if (fileDiff.currentSize !== undefined) { lines.push(` · ${this.formatBytes(fileDiff.currentSize)}`); }
-        if (fileDiff.currentFingerprint) { lines.push(`\nCurrent SHA-256: ${fileDiff.currentFingerprint}`); }
+        if (fileDiff.currentFingerprint) { lines.push(tr`\nCurrent SHA-256: ${fileDiff.currentFingerprint}`); }
         return lines.join('');
     }
 
@@ -336,7 +337,7 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             // visually merged group into an action spanning two repositories.
             dirItem.contextValue = owningRoots.size === 1 && !owningRoots.has(undefined)
                 ? 'reviewFolder' : 'ambiguousReviewFolder';
-            dirItem.description = `${this.countFilesInNode(childNode)} file(s)`;
+            dirItem.description = tr`${this.countFilesInNode(childNode)} file(s)`;
             items.push(dirItem);
         }
 
