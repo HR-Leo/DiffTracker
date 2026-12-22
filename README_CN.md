@@ -96,6 +96,21 @@ Code Diff Tracker 是一个 VS Code 扩展，用来记录本地工作区文件�
 
 `diffTracker.nativeQuickDiff` 是独立开关，默认仍为 `false`；选择 Native Review 不会自动启用它。显式启用后可使用 **Code Diff Tracker Review** gutter provider。它的 **Open Native Review Snapshot** 菜单只打开新审阅，不直接应用缺少版本信息的 Quick Diff hunk。非文本和未知资源继续保留在原有 Changes 视图。
 
+## 本地批注与 Agent 回复
+
+1. 在受信任的本地工作区打开 `.tex` 或其他文本文件，选中原文，右键选择 **Add Review Comment**，或按 **Alt+C**。可以跨文件连续批注。批注不改动源码，停止录制时也能使用。
+2. 打开 **Code Diff Tracker → Comments**，点击批注即可选中原文并查看讨论。可按待处理（Open）、待讨论（Discuss）、待审阅（Review）、重新打开（Reopened）和已解决（Resolved）筛选。
+3. 保存文件。如果要审阅 Agent 的后续改动，先确认录制已开启且覆盖目标文件。点击 **Copy Agent Instructions**，将指令粘贴给能访问本地目录的 Agent。指令包含批注目录和全部 Open、Reopened 批注的编号，不受当前筛选条件影响。扩展不会自行调用 AI 服务。
+4. 回复会自动显示，必要时点击 **Refresh Comments**。右键批注选择 **Review File Changes**，查看该文件已记录的差异。行内或侧栏回复会重新打开讨论。**Resolve Comment** 和 **Reopen Comment** 由你操作，与 Keep、Revert 相互独立。
+
+原文移动后，扩展会用选中文字和上下文尝试定位。原文被改写或无法确认位置时，点击批注仍可查看原文和回复。选中同一文件中的新段落，再右键批注选择 **Reattach to Selection**。目前不支持跟随文件重命名或精确关联单个修改块。
+
+### 存储与回复格式
+
+批注保存在 VS Code 工作区扩展存储下的 `review-comments` 目录，位于源码目录之外。每条 JSON 包含工作区绝对路径、相对文件名、选区原文（最多 32,000 个 UTF-16 单元）、前后各至多 64 个单元的上下文、从 1 开始的行列号、文档摘要和讨论记录。请妥善保管，使用本地 Agent 时需要允许它读写此目录。清除待审变化或解决批注都会保留讨论历史。
+
+Agent 读取指定的批注文件，在当前源码中核对 `anchor.originalText`，按 `replyFile` 指定的文件名在同一目录新建 UTF-8 JSON。例如 `{"status":"review","body":"已补充实验条件。"}` 或 `{"status":"discuss","body":"这里用哪组数据？"}`。请勿直接改写批注文件。插件只导入当前版本的回复，旧回复文件留在磁盘上，不会重复导入。单条消息上限为 16,000 个 UTF-16 单元，每个 JSON 文件上限为 256 KiB。
+
 ## 监控范围与文件类型
 
 从 **Settings → Tools → Manage Monitoring Scope** 或同名命令打开范围管理器。旧 **Edit Watch Ignores** 命令也会打开同一管理器。管理器显示请求范围、有效范围、待处理变更、准备错误和当前监听覆盖。

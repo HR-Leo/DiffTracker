@@ -1,0 +1,59 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const vscode = require('vscode');
+const { ReviewComments } = require('../../../out/reviewComments.js');
+
+exports.run = async () => {
+    const extension = vscode.extensions.getExtension('lengmh.code-diff-tracker');
+    await extension.activate();
+    const command = (action, ...args) => vscode.commands.executeCommand(`diffTracker.comments.${action}`, ...args);
+    const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const file = path.join(workspace, '章节.tex');
+    const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+    const original = editor.document.getText();
+    editor.selection = new vscode.Selection(1, 0, 1, 4);
+    // Only replace the interactive prompt. Use the registered commands,
+    // real controller, file watcher, storage and editor for the round trip.
+    let view;
+    const prompt = ReviewComments.prototype.input;
+    ReviewComments.prototype.input = async function () { view = this; return '补充实际例子'; };
+    try { await command('add'); } finally { ReviewComments.prototype.input = prompt; }
+    assert.ok(view, 'Add Review Comment must prompt for the selected text');
+    const item = () => view.getChildren(view.getChildren()[0])[0];
+    const first = item().record;
+    const thread = view.threads.get(first.id);
+    assert.equal(editor.document.getText(thread.range), '需要修改');
+    assert.equal(thread.comments[0].body, '补充实际例子');
+    assert.equal(first.file, '章节.tex');
+    assert.equal(first.status, 'open');
+    assert.equal(view.store.directory.startsWith(workspace + path.sep), false);
+    await fs.writeFile(path.join(view.store.directory, first.replyFile),
+        JSON.stringify({ status: 'review', body: '已补充例子' }));
+    const deadline = Date.now() + 10000;
+    while (thread.comments.length === 1 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(thread.comments[1]?.body, '已补充例子');
+    assert.equal(item().record.status, 'review');
+    await command('submit', { thread, text: '再简洁一些' });
+    assert.equal(item().record.status, 'reopened');
+    await command('resolve', item());
+    assert.equal(thread.state, vscode.CommentThreadState.Resolved);
+    await command('reopen', thread);
+    assert.equal(thread.state, vscode.CommentThreadState.Unresolved);
+    await command('open', item());
+    assert.equal(editor.document.getText(editor.selection), '需要修改');
+    assert.equal(editor.document.isDirty, false);
+    assert.equal(await fs.readFile(file, 'utf8'), original);
+    await editor.edit(edit => edit.replace(editor.selection, '改写'));
+    await command('refresh');
+    assert.equal(view.threads.has(first.id), false);
+    assert.match(item().description, /Needs location/);
+    editor.selection = new vscode.Selection(1, 0, 1, 2);
+    await command('reattach', item());
+    assert.equal(view.threads.get(first.id).comments.length, 3);
+    assert.equal(item().record.anchor.originalText, '改写');
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    console.log('PASS real host comment creation, agent watch, reply, resolve, navigation and reattachment');
+};

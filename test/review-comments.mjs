@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { captureAnchor, locateAnchor, ReviewCommentStore, sourcePath } from '../out/reviewCommentStore.js';
+
+const text = '\\section{背景}\r\n新的🔎研究目标\r\n下一行';
+const anchor = captureAnchor(text, text.indexOf('研究'), text.indexOf('\r\n下一行'));
+
+async function fixture(t) {
+    const root = await mkdtemp(path.join(tmpdir(), 'review-comments-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const directory = path.join(root, 'comments');
+    const store = new ReviewCommentStore(directory);
+    const create = (body = '请具体说明') => store.create(root, '章节/一.tex', anchor, body);
+    const write = (file, data) => writeFile(path.join(directory, file), JSON.stringify(data));
+    return { root, directory, store, write, create };
+}
+
+test('one-based UTF-16 coordinates, CRLF, Unicode and moved or missing quotes', () => {
+    assert.equal(anchor.startLine, 2);
+    assert.equal(anchor.startColumn, 5);
+    assert.equal(anchor.originalText, '研究目标');
+    assert.equal(locateAnchor('前言\n' + text, anchor), text.indexOf('研究') + 3);
+    assert.equal(locateAnchor('全部重写', anchor), undefined);
+    assert.equal(locateAnchor(text + text, anchor), undefined);
+    assert.equal(locateAnchor('研究目标\n' + text, anchor), text.indexOf('研究') + 5);
+    assert.throws(() => captureAnchor(text, 1, 1));
+});
+
+test('unchanged repeated selections use their captured position; ambiguous edits detach', () => {
+    const repeated = '相同\n'.repeat(100);
+    const a = captureAnchor(repeated, 150, 152);
+    assert.equal(locateAnchor(repeated, a), 150);
+    assert.equal(locateAnchor('新增\n' + repeated, a), undefined);
+    const duplicate = 'A abc B abc';
+    assert.equal(locateAnchor('A abc', captureAnchor(duplicate, 8, 11)), undefined);
+});
+
+test('multiple threads, import once across restarts, discuss, reply, review and manual resolution', async t => {
+    const { store, directory, create, write } = await fixture(t);
+    const a = await create(), b = await create('第二条');
+    await write(a.replyFile, { status: 'discuss', body: '是否需要举例？' });
+    await assert.rejects(store.setResolved(a, true), /pending/);
+    await write(b.replyFile, { status: 'review', body: '已修改' });
+    const { records, errors } = await store.load();
+    assert.deepEqual(errors, []);
+    const first = records.find(r => r.id === a.id);
+    assert.equal(first.status, 'discuss');
+    assert.equal(records.find(r => r.id === b.id).status, 'review');
+    assert.equal(first.replyFile, undefined);
+    const next = await store.reply(first, '需要');
+    assert.equal(next.status, 'reopened');
+    assert.notEqual(next.replyFile, a.replyFile);
+    await write(next.replyFile, { status: 'review', body: '已补充' });
+    await store.load();
+    const restored = (await new ReviewCommentStore(directory).load()).records.find(r => r.id === a.id);
+    assert.deepEqual(restored.messages.map(m => m.body), ['请具体说明', '是否需要举例？', '需要', '已补充']);
+    const resolved = await store.setResolved(restored, true);
+    assert.equal(resolved.replyFile, undefined);
+    await write(a.replyFile, { status: 'discuss', body: 'stale' });
+    assert.equal((await store.load()).records.find(r => r.id === a.id).status, 'resolved');
+    const reopened = await store.setResolved(resolved, false);
+    const reattached = await store.reattach(reopened, captureAnchor('修改后', 0, 3));
+    assert.equal(reattached.anchor.originalText, '修改后');
+    assert.deepEqual(reattached.messages, restored.messages);
+    assert.notEqual(reattached.replyFile, reopened.replyFile);
+});
+
+test('stale actions and concurrent updates cannot replace a newer conversation', async t => {
+    const { store, create } = await fixture(t);
+    const a = await create();
+    const results = await Promise.allSettled([store.reply(a, 'first'), store.reply(a, 'second')]);
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    await assert.rejects(store.setResolved(a, true), /changed/);
+    assert.equal((await store.load()).records[0].messages.length, 2);
+});
+
+test('invalid reply, attempted agent resolution and corrupt thread do not affect valid records', async t => {
+    const { directory, store, create, write } = await fixture(t);
+    const a = await create(), b = await create();
+    await write(a.replyFile, { status: 'resolved', body: 'not allowed' });
+    await write(b.replyFile, { status: 'review', body: ' ' });
+    await write('C12345678.json', { id: '../outside' });
+    const result = await store.load();
+    assert.equal(result.errors.length, 3);
+    assert.deepEqual(result.records.map(r => r.status), ['open', 'open']);
+    const original = await readFile(path.join(directory, `${a.id}.json`), 'utf8');
+    assert.deepEqual(JSON.parse(original), a);
+    await write(a.replyFile, { status: 'review', body: 'fixed' });
+    assert.equal((await store.load()).records.find(r => r.id === a.id).status, 'review');
+});
+
+test('reject out-of-root paths, invalid IDs, redirected reply files and oversized selections', async t => {
+    const { store, create, root, write } = await fixture(t);
+    const a = await create();
+    assert.equal(sourcePath(a, []), undefined);
+    assert.equal(sourcePath(a, [root]), path.join(root, '章节', '一.tex'));
+    for (const file of ['/outside', '../outside', 'a/../b', 'C:\\out', '..\\x', '.git/config']) {
+        assert.equal(sourcePath({ ...a, file }, [root]), undefined);
+    }
+    await write(`${a.id}.json`, { ...a, replyFile: '../other.json' });
+    assert.equal((await store.load()).records.length, 0);
+    await assert.rejects(store.reply({ ...a, id: '../invalid' }, 'no'));
+    assert.throws(() => captureAnchor('a'.repeat(32001), 0, 32001));
+    await assert.rejects(create(' '));
+});
