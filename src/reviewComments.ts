@@ -85,6 +85,15 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         });
         command('resolve', (item: Target) => this.save(this.store.setResolved(this.current(item), true)));
         command('reopen', (item: Target) => this.save(this.store.setResolved(this.current(item), false)));
+        command('delete', async (item: Target) => {
+            const record = this.current(item);
+            if (!await this.confirmDelete(record) || this.disposed) { return; }
+            try {
+                await this.store.delete(record);
+            } finally {
+                await this.refresh();
+            }
+        });
         command('submit', (reply: vscode.CommentReply) => this.save(this.store.reply(this.current(reply.thread), reply.text)));
         command('reply', async (item: CommentItem) => {
             const record = this.current(item);
@@ -194,6 +203,9 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
             this.records = records.filter(r => sourcePath(r, roots())).sort((a, b) =>
                 a.file.localeCompare(b.file) || a.anchor.startLine - b.anchor.startLine ||
                 a.anchor.startColumn - b.anchor.startColumn);
+            for (const id of this.detached) {
+                if (!this.records.some(r => r.id === id)) { this.detached.delete(id); }
+            }
             for (const [id, thread] of this.threads) {
                 if (!this.records.some(r => r.id === id && sourcePath(r, roots()) === thread.uri.fsPath)) {
                     this.removeThread(id);
@@ -290,6 +302,18 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
     private async save(change: Promise<ReviewComment>) {
         await change;
         await this.refresh();
+    }
+
+    private async confirmDelete(record: ReviewComment) {
+        const action = t('Delete Comment');
+        const detail = [
+            `${record.file} · ${oneLine(record.messages[0].body)}`,
+            t('This permanently deletes the comment and all replies. Your source file and recorded changes are unaffected.')
+        ].join('\n\n');
+        const answer = await vscode.window.showWarningMessage(
+            tr`Delete comment ${record.id}?`, { modal: true, detail }, action
+        );
+        return answer === action;
     }
 
     private async checkedPath(record: ReviewComment) {

@@ -334,6 +334,11 @@
         "icon": "$(issue-reopened)"
       },
       {
+        "command": "diffTracker.comments.delete",
+        "title": "%command.comments.delete%",
+        "icon": "$(trash)"
+      },
+      {
         "command": "diffTracker.comments.reply",
         "title": "%command.comments.reply%",
         "icon": "$(comment-discussion)"
@@ -674,6 +679,11 @@
           "command": "diffTracker.comments.reopen",
           "when": "commentThread == diffTrackerResolved",
           "group": "navigation"
+        },
+        {
+          "command": "diffTracker.comments.delete",
+          "when": "commentThread == diffTrackerActive || commentThread == diffTrackerResolved",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -701,6 +711,11 @@
           "command": "diffTracker.comments.reattach",
           "when": "view == diffTracker.commentsView && (viewItem == reviewComment || viewItem == reviewCommentResolved)",
           "group": "navigation@2"
+        },
+        {
+          "command": "diffTracker.comments.delete",
+          "when": "view == diffTracker.commentsView && (viewItem == reviewComment || viewItem == reviewCommentResolved)",
+          "group": "9_delete"
         },
         {
           "command": "diffTracker.recheckObservationCoverage",
@@ -963,6 +978,7 @@
         { "command": "diffTracker.comments.reply", "when": "false" },
         { "command": "diffTracker.comments.resolve", "when": "false" },
         { "command": "diffTracker.comments.reopen", "when": "false" },
+        { "command": "diffTracker.comments.delete", "when": "false" },
         { "command": "diffTracker.comments.reattach", "when": "false" },
         { "command": "diffTracker.comments.showDiff", "when": "false" },
         { "command": "diffTracker.comments.add", "when": "editorHasSelection && resourceScheme == file && workspaceFolderCount > 0 && isWorkspaceTrusted" },

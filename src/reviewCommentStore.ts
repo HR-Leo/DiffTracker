@@ -110,13 +110,27 @@ export class ReviewCommentStore {
         const file = path.join(this.directory, `${record.id}.json`);
         if (!previous) {
             await fs.writeFile(file, data, { flag: 'wx', mode: 0o600 });
-            return record;
+        } else {
+            await this.update(previous, data, importing);
         }
+        return record;
+    }
+
+    async delete(record: ReviewComment) {
+        validate(record, record.id);
+        await this.update(record, undefined);
+    }
+
+    // Deletions take the same lock and check the same snapshot as edits and imports.
+    private async update(previous: ReviewComment, data: string | undefined, importing = false) {
+        const file = path.join(this.directory, `${previous.id}.json`);
         const temp = `${file}.tmp`;
-        // Serialize competing writers, then check the exact version shown to the user.
         const handle = await fs.open(temp, 'wx', 0o600);
+        let renamed = false;
         try {
-            try { await handle.writeFile(data); } finally { await handle.close(); }
+            try {
+                if (data !== undefined) { await handle.writeFile(data); }
+            } finally { await handle.close(); }
             const current = await readJson(file);
             if (JSON.stringify(current) !== JSON.stringify(previous)) {
                 throw new Error('The conversation changed. Refresh Comments and try again.');
@@ -127,11 +141,23 @@ export class ReviewCommentStore {
                 });
                 if (pending) { throw new Error('An agent reply is pending. Refresh Comments before continuing.'); }
             }
-            await fs.rename(temp, file);
+            if (data === undefined) {
+                // Keep the complete conversation until its old reply files are gone.
+                const replyPattern = new RegExp(`^${previous.id}\\.([1-9][0-9]*)\\.reply\\.json$`);
+                for (const name of await fs.readdir(this.directory)) {
+                    const match = replyPattern.exec(name);
+                    if (match && Number(match[1]) < previous.revision) {
+                        await fs.unlink(path.join(this.directory, name));
+                    }
+                }
+                await fs.unlink(file);
+            } else {
+                await fs.rename(temp, file);
+                renamed = true;
+            }
         } finally {
-            await fs.unlink(temp).catch(() => undefined);
+            if (!renamed) { await fs.unlink(temp).catch(() => undefined); }
         }
-        return record;
     }
 
     async create(root: string, file: string, anchor: Anchor, body: string) {

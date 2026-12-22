@@ -13,7 +13,7 @@ exports.run = async () => {
     const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
     const original = editor.document.getText();
     editor.selection = new vscode.Selection(1, 0, 1, 4);
-    // Only replace the interactive prompt. Use the registered commands,
+    // Only replace the interactive prompts. Use the registered commands,
     // real controller, file watcher, storage and editor for the round trip.
     let view;
     const prompt = ReviewComments.prototype.input;
@@ -58,6 +58,30 @@ exports.run = async () => {
     await command('reattach', item());
     assert.equal(view.threads.get(first.id).comments.length, 3);
     assert.equal(item().record.anchor.originalText, '改写');
+    const changedText = editor.document.getText();
+    const attached = view.threads.get(first.id);
+    const confirmations = [];
+    view.confirmDelete = async record => { confirmations.push(record.id); return false; };
+    await command('delete', item());
+    assert.equal(view.threads.get(first.id), attached);
+    assert.equal((await view.store.load()).records.length, 1);
+    await command('resolve', attached);
+    view.confirmDelete = async record => { confirmations.push(record.id); return true; };
+    await command('delete', attached);
+    assert.deepEqual(confirmations, [first.id, first.id]);
+    assert.equal(view.threads.size, 0);
+    assert.equal(view.getChildren().length, 0);
+    assert.deepEqual(await fs.readdir(view.store.directory), []);
+    const second = await view.store.create(first.root, first.file, first.anchor, '删除无法定位的批注');
+    await command('refresh');
+    assert.ok(view.detached.has(second.id));
+    await command('delete', item());
+    await command('refresh');
+    assert.equal(view.detached.size, 0);
+    assert.equal(view.getChildren().length, 0);
+    assert.deepEqual(await fs.readdir(view.store.directory), []);
+    assert.equal(editor.document.getText(), changedText);
+    assert.equal(await fs.readFile(file, 'utf8'), original);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-    console.log(`PASS real host comment creation, agent watch, reply, resolve, navigation and reattachment (${vscode.env.language})`);
+    console.log(`PASS real host comment creation, agent watch, reply, resolve, navigation, reattachment and deletion (${vscode.env.language})`);
 };

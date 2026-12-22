@@ -7,6 +7,7 @@
   "command.comments.refresh": "Refresh Comments",
   "command.comments.resolve": "Resolve Comment",
   "command.comments.reopen": "Reopen Comment",
+  "command.comments.delete": "Delete Comment",
   "command.comments.reply": "Reply to Comment",
   "command.comments.submit": "Reply",
   "command.comments.reattach": "Reattach to Selection",

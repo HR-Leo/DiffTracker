@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -75,6 +75,47 @@ test('stale actions and concurrent updates cannot replace a newer conversation',
     assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
     await assert.rejects(store.setResolved(a, true), /changed/);
     assert.equal((await store.load()).records[0].messages.length, 2);
+});
+
+test('deleting a resolved thread removes its reply history only and late replies cannot restore it', async t => {
+    const { store, directory, create, write } = await fixture(t);
+    const a = await create(), b = await create('保留');
+    await write(a.replyFile, { status: 'discuss', body: '举例？' });
+    const first = (await store.load()).records.find(r => r.id === a.id);
+    const next = await store.reply(first, '是');
+    await write(next.replyFile, { status: 'review', body: '已补充' });
+    const reviewed = (await store.load()).records.find(r => r.id === a.id);
+    const resolved = await store.setResolved(reviewed, true);
+    const unrelated = `${a.id}.1.reply.json.bak`;
+    await write(unrelated, {});
+    await write(b.replyFile, { status: 'review', body: '保留回复' });
+    await store.delete(resolved);
+    assert.deepEqual((await readdir(directory)).sort(), [unrelated, `${b.id}.json`, b.replyFile].sort());
+    await write(next.replyFile, { status: 'review', body: 'late' });
+    const result = await new ReviewCommentStore(directory).load();
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.records.map(r => r.id), [b.id]);
+    assert.equal(result.records[0].messages[1].body, '保留回复');
+});
+
+test('delete refuses invalid IDs, stale confirmations, competing writes and unread agent replies', async t => {
+    const { store, directory, create, write } = await fixture(t);
+    const a = await create();
+    await assert.rejects(store.delete({ ...a, id: '../invalid', replyFile: '../invalid.1.reply.json' }), /Invalid comment/);
+    const next = await store.reply(a, '新回复');
+    await assert.rejects(store.delete(a), /changed/);
+    await write(next.replyFile, { status: 'review', body: '请检查' });
+    await assert.rejects(store.delete(next), /pending/);
+    const { records: [reviewed] } = await store.load();
+    assert.equal(reviewed.messages[2].body, '请检查');
+    const threadPath = path.join(directory, `${a.id}.json`);
+    const before = await readFile(threadPath, 'utf8');
+    await assert.rejects(store.delete(next), /changed/);
+    const lock = `${a.id}.json.tmp`;
+    await write(lock, {});
+    await assert.rejects(store.delete(reviewed), { code: 'EEXIST' });
+    assert.equal(await readFile(threadPath, 'utf8'), before);
+    assert.deepEqual((await readdir(directory)).sort(), [`${a.id}.json`, next.replyFile, lock].sort());
 });
 
 test('invalid reply, attempted agent resolution and corrupt thread do not affect valid records', async t => {
