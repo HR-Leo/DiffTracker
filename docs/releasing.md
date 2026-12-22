@@ -5,8 +5,8 @@ validates its exact bytes through installed acceptance, and only then may publis
 the tag, GitHub Release, VSIX and checksum. Marketplace publication remains a
 separate manual maintainer step.
 
-The source is prepared for **0.8.14**. Version preparation alone does not publish a
-tag, GitHub Release or Marketplace package. Review and verify the exact release
+Version preparation alone does not publish a tag, GitHub Release or Marketplace
+package. Review and verify the exact release
 commit and its final VSIX through the gates below before publication.
 
 ## Before running Release
@@ -34,9 +34,9 @@ Every Release build, dry or real, performs the following in order:
 4. Verify that exact VSIX against its JSON and VSIX identity manifests, current
    source metadata and complete expected production outputs.
 5. Independently verify the pinned official released `0.7.2` download.
-6. Install the final VSIX and execute all five Ubuntu Stable phases: first install,
-   recording recovery, stopped recovery, official 0.7.2 preparation and same-ID
-   upgrade. Recheck the original digest before installation/phase use and after
+6. Run all five installed phases on Ubuntu: first install, recording recovery,
+   stopped recovery, official 0.7.2 preparation and same-ID upgrade. The candidate
+   runs on VS Code Stable; the historical 0.7.2 preparation uses its pinned host. Recheck the original digest before installation/phase use and after
    completion; never rebuild or refresh the expected digest to accept a replacement.
 7. Validate the ordered successful phase evidence and checksum, then upload the
    VSIX, checksum, release notes and `final-installed-summary.json` as a workflow
@@ -59,9 +59,8 @@ opaque migration, Marketplace installation or a wider platform matrix. See the
 ## Authorized dry run
 
 Open **GitHub → Actions → Release → Run workflow**, select `main`, and explicitly
-set the source version and `dry_run: true`. For this preparation the version is
-`0.8.14`. An existing release tag does not block a dry run because it does not
-modify release state.
+set the source version and `dry_run: true`. An existing release tag does not
+block a dry run because it does not modify release state.
 
 A dry run executes the full exact-VSIX installed gate and uploads validated build
 files, but creates no tag or GitHub Release. It is not a packaging-only shortcut.
