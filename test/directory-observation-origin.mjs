@@ -11,6 +11,91 @@ async function bounded(promise) {
 
 export function registerDirectoryObservationOrigin(h,fixture) {
     const {test,Uri,vscode,DiffTracker,setTracker}=h;
+    for (const variant of ['exact-first','coarse-only','coarse-then-exact','replaced','dirty','reload','historical','edited','replaced-during-write','known-replaced']) test(`COPY-LATE ${variant}`,()=>fixture(async({tracker:initialTracker,dir,scope})=>{
+        let tracker=initialTracker;
+        const destination=path.join(dir,'established');
+        const original=path.join(destination,'original.tex');
+        const target=path.join(destination,'copied.tex');
+        fs.mkdirSync(destination);fs.writeFileSync(original,'\\section{original}\n');
+        const knownTarget=variant==='known-replaced';
+        if(knownTarget)fs.writeFileSync(target,'recorded before image');
+        h.setListedFiles([Uri.file(original),...(knownTarget?[Uri.file(target)]:[])]);
+        assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status,'applied');
+        assert.equal(await tracker.flushPendingPersistence(),true);
+        tracker.activateExternalWatchers(tracker.createExternalWatchers(tracker.sessionEpoch));
+        assert.equal(fs.existsSync(target),knownTarget);
+        assert.equal(tracker.getOriginalContent(original),'\\section{original}\n');
+        assert.deepEqual(tracker.getCoverageGaps(),[]);
+        if(knownTarget)fs.renameSync(target,path.join(dir,'retained.tex'));
+        fs.copyFileSync(original,target);
+        if(variant==='historical')tracker.recordUnresolvedBaseline(target,'Directory observation discovered a file without proven creation; before-image is unknown');
+        h.setListedFiles([Uri.file(original),Uri.file(target)]);
+        if(knownTarget){
+            await tracker.onExternalFileChanged(Uri.file(destination));
+            assert.equal(tracker.getOriginalContent(target),'recorded before image');
+            await tracker.onExternalFileCreatedEvent(Uri.file(target));
+            assert.equal(tracker.getOriginalContent(target),'recorded before image','exact create cannot replace a captured before-image with absence');
+            assert.equal(tracker.getTrackedChange(target)?.isDeleted,false);
+            assert.ok(tracker.getReviewToken(target));
+            assert.equal(await tracker.flushPendingPersistence(),true);
+            const storage=tracker.storageUri;await tracker.dispose();tracker=new DiffTracker(storage);setTracker(tracker);
+            assert.equal(await tracker.restorePersistedState(),'restored');
+            assert.equal(tracker.getOriginalContent(target),'recorded before image');
+            assert.ok(tracker.baselineExistingFiles.has(target));
+            return;
+        }
+        if(variant!=='exact-first'){
+            await tracker.onExternalFileChanged(Uri.file(destination));
+            assert.match(tracker.unresolvedBaselineFiles.get(target)??'',/Directory observation discovered a file without proven creation/);
+            assert.deepEqual(tracker.getCoverageGaps(),[]);
+            assert.equal(tracker.fileSnapshots.has(target),false);
+        }
+        if(variant==='reload'){
+            const storage=tracker.storageUri;
+            assert.equal(await tracker.flushPendingPersistence(),true);
+            await tracker.dispose();tracker=new DiffTracker(storage);setTracker(tracker);
+            assert.equal(await tracker.restorePersistedState(),'restored');
+        }
+        if(variant==='replaced'){
+            fs.renameSync(target,path.join(dir,'retained.tex'));fs.copyFileSync(original,target);
+        }
+        if(variant==='edited')fs.appendFileSync(target,'later edit');
+        const dirty=variant==='dirty'?h.document(target):undefined;
+        if(dirty){dirty.text='unsaved';dirty.isDirty=true;dirty.version++;}
+        if(variant!=='coarse-only'){
+            const context=tracker.captureFileCreationContext(Uri.file(target));
+            assert.ok(context?.(),'physical context validates at exact event arrival');
+            if(variant==='replaced-during-write'){
+                const gate=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+                const created=tracker.onExternalFileCreatedEvent(Uri.file(target));
+                try{
+                    await bounded(gate.entered);
+                    fs.renameSync(target,path.join(dir,'retained.tex'));
+                    fs.copyFileSync(original,target);
+                }finally{gate.release();await created;}
+                assert.equal(tracker.postBaselineUnknownFiles.has(target),false,'revoked delayed proof cannot turn historical uncertainty into a promotable generic unknown');
+            }else{await tracker.onExternalFileCreatedEvent(Uri.file(target));}
+        }
+        if(dirty){assert.equal(dirty.getText(),'unsaved');assert.equal(dirty.isDirty,true);dirty.isDirty=false;}
+        console.log('COPY-LATE outcome',variant,JSON.stringify({
+            unknown:tracker.unresolvedBaselineFiles.get(target),snapshot:tracker.fileSnapshots.has(target),
+            before:tracker.getOriginalContent(target),hasReviewToken:!!tracker.getReviewToken(target),
+            coverageGaps:tracker.getCoverageGaps(),postBaselineUnknown:tracker.postBaselineUnknownFiles.has(target)
+        }));
+        const expectAdded=variant==='exact-first'||variant==='coarse-then-exact';
+        assert.equal(tracker.fileSnapshots.has(target),expectAdded,'repro: a delayed but valid same-incarnation file creation leaves the directory-discovered Unknown sticky');
+        assert.equal(!!tracker.getReviewToken(target),expectAdded);
+        assert.equal(fs.readFileSync(target,'utf8'),fs.readFileSync(original,'utf8')+(variant==='edited'?'later edit':''));
+        assert.equal(await tracker.flushPendingPersistence(),true);
+        if(!expectAdded){
+            const storage=tracker.storageUri;await tracker.dispose();tracker=new DiffTracker(storage);setTracker(tracker);
+            assert.equal(await tracker.restorePersistedState(),'restored',variant);
+            assert.equal(tracker.fileSnapshots.has(target),false,variant);
+            assert.equal(tracker.getReviewToken(target),undefined,variant);
+            assert.ok(tracker.unresolvedBaselineFiles.has(target),variant);
+        }
+    }));
+
     test('DIRECTORY-ORIGIN source-only records retain the existing persistence count budget',()=>fixture(async({tracker,dir,scope})=>{
         const known=path.join(dir,'known.txt');fs.writeFileSync(known,'original');h.setListedFiles([Uri.file(known)]);
         assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status,'applied');
