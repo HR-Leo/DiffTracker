@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0
+
+### New
+
+- Add Simplified Chinese localization for the VS Code extension UI and Webview review/settings surfaces. English remains available and is the fallback.
+- Add local **Review Comments** for selections in trusted workspaces. Use the Comments view or inline threads to discuss changes, import versioned replies from a local agent, resolve or reopen conversations, and reattach comments to a new selection. No AI service is called by the extension. Thanks to @HR-Leo for the original contribution in #74, integrated through #78.
+
+### Fixed
+
+- Keep saved conversations readable after source files disappear and open recorded deletion diffs when a reviewable before-image exists. Interrupted comment writes can recover without dropping an active writer's lock; an agent reply from an older revision is preserved and reported when it arrives during a conflicting update.
+- Reconcile scan-first observations when later evidence proves a file was newly created in a monitored directory, including common copy-in workflows. Unproven before-images still remain **Unknown**.
+- Improve persistence when the extension host shuts down and restore unstarted configured monitoring scopes without a misleading partial-scan warning.
+
+### 中文
+
+- 新增简体中文界面，覆盖 VS Code 原生界面及 Webview 审阅、设置界面。
+- 新增本地审阅批注：支持选区批注、导入本地 Agent 的版本化回复、解决或重开讨论，以及重新关联到选区。感谢 @HR-Leo 的原始贡献（#74，由 #78 纳入）。
+- 源文件删除后仍可查看保存的批注；有可靠删除前内容时可审阅删除差异。修复批注写入中断后可能卡住的问题。
+- 当监控目录中新复制进来的文件后来获得可靠的创建证据时，纠正误报 **Unknown** 的情况；缺少证据时继续保留 **Unknown**。改进扩展宿主关闭时的会话保存，并修正未开始录制的监控范围恢复提示。
+
 ## 0.8.17
 
 - Add **Exclude by extension** in Manage Monitoring Scope. Select common extensions or enter a custom suffix, then use Save and Apply. Existing rules are preserved; matching folder names also exclude their contents.
