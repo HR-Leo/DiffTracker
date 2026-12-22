@@ -224,7 +224,9 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 assert.equal(path.resolve(options.launchArgs[0]), path.resolve(workspace));
                 assert.equal(path.basename(options.extensionTestsPath), 'review-comments.test.cjs');
                 assert.equal(env.EXPECTED_COMMENT_LOCALE, 'en');
-                assert.deepEqual(fs.readdirSync(workspace), ['章节.tex']);
+                assert.deepEqual(fs.readdirSync(workspace).sort(), ['deleted-directory', '章节.tex']);
+                assert.equal(fs.readFileSync(path.join(workspace, 'deleted-directory', 'nested', 'deleted.tex'), 'utf8'),
+                    'An actual recorded before-image\\n', 'the deletion before-image must be seeded before the Host starts');
                 assert.ok(options.launchArgs.some(value => value.includes('review-comments-user-data')));
             } else if (phase === 'prepare') {
                 assert.equal(fs.existsSync(path.join(workspace, 'native-opaque.bin')), false,

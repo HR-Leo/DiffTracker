@@ -9,6 +9,14 @@ exports.run = async () => {
     const extension = vscode.extensions.getExtension('lengmh.code-diff-tracker');
     await extension.activate();
     const command = (action, ...args) => vscode.commands.executeCommand(`diffTracker.comments.${action}`, ...args);
+    const waitFor = async (description, predicate) => {
+        const limit = Date.now() + 15000;
+        while (Date.now() < limit) {
+            if (await predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        assert.fail(description);
+    };
     const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
     const file = path.join(workspace, '章节.tex');
     const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
@@ -55,10 +63,20 @@ exports.run = async () => {
     await command('refresh');
     assert.equal(view.threads.has(first.id), false);
     assert.equal(item().description, zh ? '重新打开 · 需要重新定位' : 'Reopened · Needs location');
-    editor.selection = new vscode.Selection(1, 0, 1, 2);
-    await command('reattach', item());
-    assert.equal(view.threads.get(first.id).comments.length, 3);
+    const reattachEditor = await vscode.window.showTextDocument(editor.document, { preserveFocus: false });
+    const reattachSelection = new vscode.Selection(1, 0, 1, 2);
+    reattachEditor.selection = reattachSelection;
+    await waitFor('rewritten source must be the active selection before reattaching', () =>
+        vscode.window.activeTextEditor?.document === reattachEditor.document &&
+        reattachEditor.selection.isEqual(reattachSelection) &&
+        reattachEditor.document.getText(reattachEditor.selection) === '改写');
+    let restoreError;
+    view.report = error => { restoreError = error; };
+    try { await command('reattach', item()); } finally { delete view.report; }
+    assert.ifError(restoreError);
     assert.equal(item().record.anchor.originalText, '改写');
+    await waitFor('reattached native thread must show the existing conversation', () =>
+        view.threads.get(first.id)?.comments.length === 3);
     const changedText = editor.document.getText();
     const attached = view.threads.get(first.id);
     const confirmations = [];
@@ -89,21 +107,18 @@ exports.run = async () => {
     const nested = path.join(workspace, 'deleted-directory', 'nested');
     const deleted = path.join(nested, 'deleted.tex');
     const deletedText = 'An actual recorded before-image\n';
-    await fs.mkdir(nested, { recursive: true });
-    await fs.writeFile(deleted, deletedText);
-    assert.equal(await vscode.commands.executeCommand('diffTracker.startRecording'), true);
-    const waitFor = async (description, predicate) => {
-        const limit = Date.now() + 15000;
-        while (Date.now() < limit) {
-            if (await predicate()) return;
-            await new Promise(resolve => setTimeout(resolve, 100));
-        }
-        assert.fail(description);
-    };
-    await waitFor('real tracker baseline must contain nested source', async () =>
-        (await vscode.commands.executeCommand('diffTracker._testState')).baselineState === 'ready' &&
-        await vscode.commands.executeCommand('diffTracker._testOriginalContent', deleted) === deletedText);
+    assert.equal(await fs.readFile(deleted, 'utf8'), deletedText, 'the launcher seeds the source before VS Code starts');
+    const beforeStart = await vscode.commands.executeCommand('diffTracker._testState');
+    assert.equal(beforeStart.isRecording, false, 'the fresh comment Host must start from a stopped session');
     const deletedEditor = await vscode.window.showTextDocument(vscode.Uri.file(deleted));
+    assert.equal(deletedEditor.document.isDirty, false);
+    assert.equal(deletedEditor.document.getText(), deletedText);
+    assert.equal(await vscode.commands.executeCommand('diffTracker.startRecording'), true);
+    await waitFor('real tracker must publish a ready baseline', async () =>
+        (await vscode.commands.executeCommand('diffTracker._testState')).baselineState === 'ready');
+    const proof = await vscode.commands.executeCommand('diffTracker._testState');
+    assert.equal(await vscode.commands.executeCommand('diffTracker._testOriginalContent', deleted), deletedText,
+        `baseline before-image missing: ${JSON.stringify({ paths: proof.retainedReviewPaths, gaps: proof.coverageGaps, unknown: proof.unknownReviewPaths })}`);
     deletedEditor.selection = new vscode.Selection(0, 0, 0, 9);
     view.input = async () => 'Keep this conversation';
     try { await command('add'); } finally { delete view.input; }

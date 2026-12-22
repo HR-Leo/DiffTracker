@@ -220,7 +220,9 @@ try {
     // Round-trip real comments and their deleted-source diff in a fresh
     // single-folder workspace. This runs on each supported CI Host.
     const commentsWorkspace = path.join(tempRoot, 'review-comments-workspace');
-    mkdirSync(commentsWorkspace, { recursive: true });
+    const commentsNestedSource = path.join(commentsWorkspace, 'deleted-directory', 'nested');
+    mkdirSync(commentsNestedSource, { recursive: true });
+    writeFileSync(path.join(commentsNestedSource, 'deleted.tex'), 'An actual recorded before-image\n');
     writeFileSync(path.join(commentsWorkspace, '章节.tex'), '\\section{背景}\n需要修改的内容\n');
     await runTests({
         ...hostOptions,

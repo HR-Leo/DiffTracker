@@ -9,7 +9,9 @@ const workspace = path.join(root, 'workspace');
 const profile = path.join(root, 'profile');
 const locale = process.env.VSCODE_TEST_LANGUAGE_PACKS ? 'zh-cn' : 'en';
 try {
-    await mkdir(workspace);
+    const nested = path.join(workspace, 'deleted-directory', 'nested');
+    await mkdir(nested, { recursive: true });
+    await writeFile(path.join(nested, 'deleted.tex'), 'An actual recorded before-image\n');
     if (process.env.VSCODE_TEST_LANGUAGE_PACKS) {
         await mkdir(profile);
         await copyFile(process.env.VSCODE_TEST_LANGUAGE_PACKS, path.join(profile, 'languagepacks.json'));
