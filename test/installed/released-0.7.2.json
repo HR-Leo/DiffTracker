@@ -1,6 +1,7 @@
 {
   "repository": "lengmh/DiffTracker",
   "tag": "v0.7.2",
+  "fixtureHostVersion": "1.148.0",
   "commit": "8b57373d89f3649754eada0b924c0ff593ee6839",
   "releaseId": 390681753,
   "assetId": 570191678,

@@ -749,6 +749,96 @@ test('DT-06 atomic persistence keeps a last-good state and recovers a corrupted 
     assert.equal(tracker.getOriginalContent(p),'baseline'); assert.equal(pending(p)?.currentContent,'pending');
     assert.match(tracker.getPersistenceIssue()??'',/last-good/i);
 });
+// VS Code's shutdown invalidates workbench RPC proxies before deactivation.
+for (const mode of ['clean','pending','rename-failure','copy-failure']) test(`SHUTDOWN-PERSIST ${mode} local session remains conservative with disconnected RPC`,async()=>{
+    const p=file('shutdown-source.txt'); seed(p,'baseline','pending'); await scan(p);
+    tracker.effectiveMonitoringScope=tracker.createLegacyEffectiveScopeForRoots(tracker.getWorkspaceRoots());
+    const storage=Uri.file(file('shutdown-storage')); tracker.storageUri=storage;
+    const primary=path.join(storage.fsPath,'session-state.json');
+    const backup=path.join(storage.fsPath,'session-state.last-good.json');
+    const marker=path.join(storage.fsPath,'session-state.unsaved');
+    assert.equal(await tracker.flushPendingPersistence(),true);
+    const before=fs.readFileSync(primary);
+    const failing=mode.endsWith('-failure');
+    if(mode!=='clean') {
+        // A newly accepted before-image is not yet written to storage.
+        tracker.fileSnapshots.set(p,'updated baseline');
+        tracker.schedulePersistState();
+    }
+    const oldRename=vscode.workspace.fs.rename,oldCopy=vscode.workspace.fs.copy;
+    const localRename=fs.promises.rename,localCopy=fs.promises.copyFile;
+    let injectedFailure=false;
+    vscode.workspace.fs.rename=async()=>{throw new Error('Shutdown: workbench RPC disconnected');};
+    vscode.workspace.fs.copy=async()=>{throw new Error('Shutdown: workbench RPC disconnected');};
+    if(mode==='rename-failure') fs.promises.rename=async(...args)=>{
+        if(String(args[1])===primary){injectedFailure=true;throw error('EACCES');}
+        return localRename(...args);
+    };
+    if(mode==='copy-failure') fs.promises.copyFile=async(...args)=>{
+        if(String(args[1])===backup){injectedFailure=true;throw error('EACCES');}
+        return localCopy(...args);
+    };
+    try { await tracker.dispose(true); }
+    finally {
+        vscode.workspace.fs.rename=oldRename;vscode.workspace.fs.copy=oldCopy;
+        fs.promises.rename=localRename;fs.promises.copyFile=localCopy;
+    }
+    assert.equal(fs.existsSync(marker),failing,'shutdown may remove the marker only after a complete write');
+    if(failing) {
+        assert.equal(injectedFailure,true,'actual local transactional operation failed');
+        assert.deepEqual(fs.readFileSync(backup),before,'last-good remains intact');
+        if(mode==='rename-failure') assert.deepEqual(fs.readFileSync(primary),before);
+    } else {
+        assert.deepEqual(fs.readFileSync(primary),fs.readFileSync(backup));
+        const saved=JSON.parse(fs.readFileSync(primary,'utf8'));
+        assert.equal(saved.version,5);
+        assert.equal(new Map(saved.fileSnapshots).get(p),mode==='clean'?'baseline':'updated baseline');
+    }
+    tracker=new DiffTracker(storage);
+    const outcome=await tracker.restorePersistedState();
+    if(failing) {
+        assert.equal(outcome,'blocked');
+        assert.equal(tracker.isRecoveryBlocked(),true);
+    } else {
+        assert.equal(outcome,'restored',tracker.getPersistenceIssue());
+        assert.equal(tracker.getOriginalContent(p),mode==='clean'?'baseline':'updated baseline');
+    }
+});
+test('SHUTDOWN-PERSIST final local receipt waits for an interrupted older writer',async()=>{
+    const p=file('shutdown-queue.txt'); seed(p,'before','pending'); await scan(p);
+    tracker.effectiveMonitoringScope=tracker.createLegacyEffectiveScopeForRoots(tracker.getWorkspaceRoots());
+    const storage=Uri.file(file('shutdown-queue-storage')); tracker.storageUri=storage;
+    assert.equal(await tracker.flushPendingPersistence(),true);
+    const renameGate=pause(path.join(storage.fsPath,'session-state.tmp.json'),'rename');
+    tracker.fileSnapshots.set(p,'intermediate');
+    const olderWrite=tracker.flushPendingPersistence();
+    await renameGate.entered;
+    tracker.fileSnapshots.set(p,'final');
+    faults.set(path.join(storage.fsPath,'session-state.tmp.json'),{rename:error('RPC disconnected')});
+    const disposing=tracker.dispose(true);
+    renameGate.release();
+    try { assert.equal(await olderWrite,false); }
+    finally { await disposing; }
+    const primary=fs.readFileSync(path.join(storage.fsPath,'session-state.json'));
+    assert.deepEqual(primary,fs.readFileSync(path.join(storage.fsPath,'session-state.last-good.json')));
+    assert.equal(new Map(JSON.parse(primary).fileSnapshots).get(p),'final');
+    assert.equal(fs.existsSync(path.join(storage.fsPath,'session-state.unsaved')),false);
+});
+for(const mode of ['ordinary','non-file']) test(`SHUTDOWN-PERSIST ${mode} retains provider-based transaction`,async()=>{
+    const p=file('shutdown-provider.txt'); seed(p,'before','pending'); await scan(p);
+    tracker.effectiveMonitoringScope=tracker.createLegacyEffectiveScopeForRoots(tracker.getWorkspaceRoots());
+    const storage=Uri.file(file('shutdown-provider-storage'));
+    if(mode==='non-file') storage.scheme='fixture-provider';
+    tracker.storageUri=storage;
+    assert.equal(await tracker.flushPendingPersistence(),true);
+    const rename=vscode.workspace.fs.rename;
+    let providerRenames=0;
+    vscode.workspace.fs.rename=async(...args)=>{providerRenames++;return rename(...args);};
+    try { await tracker.dispose(mode==='non-file'); }
+    finally { vscode.workspace.fs.rename=rename; }
+    assert.equal(providerRenames,1);
+    assert.equal(fs.existsSync(path.join(storage.fsPath,'session-state.unsaved')),false);
+});
 test('DT-06 corrupt primary and backup block automatic replacement',async()=>{
     const storage=path.join(root,`storage-${index++}`); fs.mkdirSync(storage);
     const primary=path.join(storage,'session-state.json');

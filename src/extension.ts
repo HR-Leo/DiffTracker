@@ -1596,7 +1596,7 @@ export async function deactivate(): Promise<void> {
         gitContextMonitor.dispose();
     }
     if (diffTracker) {
-        await diffTracker.dispose();
+        await diffTracker.dispose(true);
     }
     // Includes the final clear following a fresh recording baseline.
     try { await pendingGitPromptWrites; }

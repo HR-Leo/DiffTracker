@@ -262,9 +262,12 @@ export function verifyFinalEvidence(summary, expected) {
         'released-prepare', 'candidate-upgrade'];
     assert.ok(Array.isArray(summary.results), 'installed phase results are required');
     assert.deepEqual(summary.results.map(result => result.phase), phases, 'exactly five ordered installed phases are required');
+    const candidateHost = summary.results[0].vscodeVersion;
+    assert.match(candidateHost, /^\d+\.\d+\.\d+$/, 'candidate VS Code Host version is required');
     for (const result of summary.results) {
         const released = result.phase === 'released-prepare';
         assert.equal(result.status, 'passed', `${result.phase} must pass`);
+        assert.equal(result.vscodeVersion, released ? RELEASE.fixtureHostVersion : candidateHost, `${result.phase} VS Code Host`);
         assert.equal(result.productionActivation, true, `${result.phase} must activate the installed production extension`);
         assert.equal(result.version, released ? '0.7.2' : expected.version, `${result.phase} installed version`);
         assert.equal(result.entryHash, released ? summary.release.entryHash : expected.entryHash,
