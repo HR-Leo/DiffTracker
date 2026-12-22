@@ -369,6 +369,7 @@ interface RuntimeCreationPublication {
     revoked: boolean;
     committed: boolean;
     batch?: DirectoryCreationBatch;
+    preserveUnresolved?: boolean;
 }
 
 interface DirectoryCreationBatch {
@@ -588,6 +589,15 @@ export class DiffTracker {
     // Only same-session post-baseline notifications can be resolved by a later
     // create event. Restored or scan-time uncertainty still requires a rebuild.
     private postBaselineUnknownFiles = new Set<string>();
+    // Never serialized: a directory-only observation is not absence proof.
+    // Preserve its exact live file identity only so a delayed independent
+    // creation of that same stable file can complete the proof.
+    private directoryUnknownCandidates = new Map<string, {
+        identity: fs.BigIntStats;
+        current: () => boolean;
+        token: UnknownReviewToken;
+        ledger: Map<string,string>;
+    }>();
 
     private readonly _onDidChangeLifecycleState = new vscode.EventEmitter<void>();
     public readonly onDidChangeLifecycleState = this._onDidChangeLifecycleState.event;
@@ -737,6 +747,7 @@ export class DiffTracker {
         this.restoreDirectoryAttempts.clear();
         this.restoreDirectoryBudget = undefined;
         this.postBaselineUnknownFiles.clear();
+        this.directoryUnknownCandidates.clear();
         this.mayAdoptLegacyGitContexts = false;
         this.clearExternalChangeTimers();
         this.clearDocumentChangeTimers();
@@ -2953,6 +2964,9 @@ export class DiffTracker {
     }
 
     private revokeQueuedDescendantCreations(deletedPath: string): void {
+        for (const target of this.directoryUnknownCandidates.keys()) {
+            if (this.pathBelongsToRoot(target, deletedPath)) { this.directoryUnknownCandidates.delete(target); }
+        }
         let existingDirectory=false;
         try { const stat=fs.lstatSync(deletedPath);existingDirectory=stat.isDirectory() && !stat.isSymbolicLink(); }
         catch { /* Missing or inaccessible ancestry cannot preserve proof. */ }
@@ -9997,7 +10011,7 @@ export class DiffTracker {
                 this.recordUnresolvedBaseline(filePath,'File creation changed before its baseline was durably accepted; before-image is unknown');
                 // This is a rejected provisional baseline, not historical
                 // Unknown. A genuinely new exact creation can establish proof.
-                this.postBaselineUnknownFiles.add(filePath);
+                if (!item.preserveUnresolved) { this.postBaselineUnknownFiles.add(filePath); }
                 ++this.baselineCompletionVersion;
             }
         }
@@ -10793,9 +10807,20 @@ export class DiffTracker {
         filePath = this.canonicalTrackingPath(filePath);
         this.opaqueBaselineFiles.delete(filePath);
         this.postBaselineUnknownFiles.delete(filePath);
+        this.directoryUnknownCandidates.delete(filePath);
         this.unresolvedBaselineFiles.set(filePath, reason);
         this.markFileUnavailable(filePath, reason);
         this.schedulePersistState();
+    }
+
+    private sameStableDirectoryUnknownIdentity(filePath: string, identity: fs.BigIntStats): boolean {
+        try {
+            const current = fs.lstatSync(filePath, {bigint:true});
+            return current.isFile() && identity.isFile() && identity.ino !== 0n && identity.birthtimeNs > 0n &&
+                current.dev === identity.dev && current.ino === identity.ino &&
+                current.birthtimeNs === identity.birthtimeNs && current.ctimeNs === identity.ctimeNs &&
+                current.mtimeNs === identity.mtimeNs && current.size === identity.size;
+        } catch { return false; }
     }
 
     private hasObservedCreation(filePath: string): boolean {
@@ -12008,7 +12033,18 @@ export class DiffTracker {
                         persistenceBudget
                     );
                 }
+                const context = directoryObservation && !scanEvent && !observeStopped && !this.hasDirtyDocument(filePath)
+                    ? this.captureFileCreationContext(uri) : undefined;
+                let identity: fs.BigIntStats | undefined;
+                if (context?.()) {
+                    try { identity = fs.lstatSync(filePath, {bigint:true}); } catch { /* No usable identity. */ }
+                }
                 this.recordUnresolvedBaseline(filePath, reason);
+                const token = this.getUnknownReviewToken(filePath);
+                if (identity && token && context?.() && this.sameStableDirectoryUnknownIdentity(filePath,identity) &&
+                    this.directoryUnknownCandidates.size < this.maxPersistedSnapshots) {
+                    this.directoryUnknownCandidates.set(filePath,{identity,current:context,token,ledger:this.unresolvedBaselineFiles});
+                }
                 if (persistenceBudget) {
                     this.noteCandidateBudgetPublication(filePath, persistenceBudget, beforeReason, beforeRevision);
                 }
@@ -12035,8 +12071,15 @@ export class DiffTracker {
                 this.recordUnresolvedBaseline(filePath, 'Earlier content was not recorded; explicitly reset the baseline to current disk state before text review');
                 return;
             }
+            const delayed = !directoryObservation && !scanEvent && !observeStopped && creationEvidenceCurrent?.() && state.kind === 'text'
+                ? this.directoryUnknownCandidates.get(filePath) : undefined;
+            const stableDelayedIdentity = () => !!delayed && this.directoryUnknownCandidates.get(filePath) === delayed &&
+                delayed.current() && !this.hasDirtyDocument(filePath) &&
+                this.sameStableDirectoryUnknownIdentity(filePath,delayed.identity);
+            const canPromoteDirectoryUnknown = stableDelayedIdentity() && delayed!.ledger === this.unresolvedBaselineFiles &&
+                this.matchesUnknownReview(delayed!.token);
             if (!this.largeFileReminders.has(filePath) && !this.fileSnapshots.has(filePath) && !this.opaqueBaselineFiles.has(filePath) &&
-                (!this.unresolvedBaselineFiles.has(filePath) || this.postBaselineUnknownFiles.has(filePath))) {
+                (!this.unresolvedBaselineFiles.has(filePath) || this.postBaselineUnknownFiles.has(filePath) || canPromoteDirectoryUnknown)) {
                 const beforeReason = this.unresolvedBaselineFiles.get(filePath);
                 const beforeRevision = this.unresolvedBaselineFiles instanceof UnresolvedBaselineMap
                     ? this.unresolvedBaselineFiles.revision : undefined;
@@ -12061,8 +12104,9 @@ export class DiffTracker {
                     ? {filePath,snapshots:this.fileSnapshots,
                         current:(ancestor?: string) => this.isCurrentEpoch(epoch) && !creation.cancelled && (creationEvidenceCurrent?.(ancestor) ?? true) &&
                             (!observedCreationCurrent || observedCreationCurrent(ancestor)) &&
+                            (!canPromoteDirectoryUnknown || stableDelayedIdentity()) &&
                             (!persistenceBudget || (!!budgetFileContext?.(ancestor) && !!persistenceBudget.creationCurrent?.())),
-                        revoked:false,committed:false,batch:persistenceBudget?.creationBatch} : undefined;
+                        revoked:false,committed:false,batch:persistenceBudget?.creationBatch,preserveUnresolved:canPromoteDirectoryUnknown} : undefined;
                 if (publication) {
                     this.runtimeCreationPublications.set(filePath,publication);
                     if(persistenceBudget){(persistenceBudget.creationPublications ??= new Set()).add(publication);}
@@ -12086,6 +12130,9 @@ export class DiffTracker {
                     // another unstable read remains Unknown without a loop.
                     if (creationIsCurrent()) { await this.readFileAndUpdate(filePath, uri, creationIsCurrent); }
                     return;
+                }
+                if (canPromoteDirectoryUnknown && !this.runtimeCreationPublications.has(filePath)) {
+                    this.directoryUnknownCandidates.delete(filePath);
                 }
             }
             if (this.reconcileLargeFileReminder(filePath, state)) { return; }
@@ -12127,6 +12174,11 @@ export class DiffTracker {
     private async onExternalFileDeleted(uri: vscode.Uri, observeStopped = false): Promise<void> {
         if (uri.scheme === 'file') { uri = vscode.Uri.file(this.canonicalTrackingPath(uri.fsPath)); }
         const epoch = this.sessionEpoch;
+        if (uri.scheme === 'file') {
+            for (const target of this.directoryUnknownCandidates.keys()) {
+                if (this.pathBelongsToRoot(target,uri.fsPath)) { this.directoryUnknownCandidates.delete(target); }
+            }
+        }
         if (((!this.isRecording || !this.externalWatcherEnabled) && !observeStopped) || uri.scheme !== 'file' ||
             this.deferMissingDirectoryRetirementEvent(uri,'delete') || this.deferCoverageRecheckEvent(uri, 'delete') || this.deferInitialIgnoreEvent(uri, 'delete')) {
             return;
