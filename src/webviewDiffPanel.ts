@@ -1,5 +1,6 @@
 import { displayFileName } from './utils/displayPath';
 import * as vscode from 'vscode';
+import { webviewLanguage, webviewText, webviewReason, webviewDictionary } from './utils/webviewL10n';
 import { ActionResult, ChangeBlock, DiffTracker, LargeFileReminderToken, OpaqueReviewToken, ReviewToken, TrackChangesEvent } from './diffTracker';
 
 type WebviewChangeBlockPayload = {
@@ -129,7 +130,7 @@ export class WebviewDiffPanel {
         // Create a new panel
         const panel = vscode.window.createWebviewPanel(
             'diffTrackerWebview',
-            'Diff View',
+            webviewText('Diff View'),
             column ?? vscode.ViewColumn.One,
             {
                 enableScripts: true,
@@ -165,7 +166,7 @@ export class WebviewDiffPanel {
         }
         this.filePath = filePath;
         const fileName = displayFileName(filePath);
-        this.panel.title = `Diff: ${fileName}`;
+        this.panel.title = webviewText('Diff: ') + fileName;
 
         if (this.isInitialized) {
             // Send incremental update instead of regenerating HTML
@@ -211,8 +212,8 @@ export class WebviewDiffPanel {
             hasFileChange: !!fileChange,
             isDeleted: fileChange?.isDeleted ?? false,
             reviewKind: fileChange?.reviewKind ?? (fileChange?.unavailableReason ? 'unknown' : 'text'),
-            reviewReason: fileChange?.reviewReason,
-            unavailableReason: fileChange?.unavailableReason,
+            reviewReason: webviewReason(fileChange?.reviewReason),
+            unavailableReason: webviewReason(fileChange?.unavailableReason),
             baselineExists: fileChange?.baselineExists,
             currentExists: fileChange?.currentExists,
             baselineSize: fileChange?.baselineSize,
@@ -315,7 +316,7 @@ export class WebviewDiffPanel {
             ok,
             status: result?.status ?? (ok ? 'success' : 'failed'),
             bufferChanged: result?.bufferChanged ?? false,
-            error: ok ? undefined : (error instanceof Error ? error.message : String(error ?? 'Unknown error'))
+            error: ok ? undefined : webviewReason(error instanceof Error ? error.message : String(error ?? 'Unknown error'))
         });
     }
 
@@ -359,7 +360,7 @@ export class WebviewDiffPanel {
     }
 
     private visibleSourceNote(note?: string): string | undefined {
-        return note && vscode.workspace.getConfiguration('diffTracker').get<boolean>('enableSourceTracking',false) ? note : undefined;
+        return note && vscode.workspace.getConfiguration('diffTracker').get<boolean>('enableSourceTracking',false) ? webviewReason(note) : undefined;
     }
 
     private getHtmlContent(): string {
@@ -398,12 +399,12 @@ export class WebviewDiffPanel {
         const cspSource = webview.cspSource;
 
         return /* html */ `<!DOCTYPE html>
-<html lang="en">
+<html lang="${webviewLanguage()}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${cspSource}; script-src 'unsafe-inline' ${cspSource}; font-src ${cspSource};">
-    <title>Diff View</title>
+    <title>${webviewText('Diff View')}</title>
     <style>
         * {
             margin: 0;
@@ -560,23 +561,28 @@ export class WebviewDiffPanel {
     <div class="toolbar">
         <span class="filename">${escapedFileName}</span>
         <div class="spacer"></div>
-        <button id="btn-split" class="secondary">Split</button>
-        <button id="btn-unified" class="secondary">Unified</button>
-        <button id="btn-wrap" class="secondary">Wrap</button>
-        <button id="btn-expand" class="secondary">Expand</button>
-        <button id="btn-keep-all" class="btn-keep-all">Keep All</button>
-        <button id="btn-reject-all" class="btn-reject-all">Reject All</button>
+        <button id="btn-split" class="secondary">${webviewText('Split')}</button>
+        <button id="btn-unified" class="secondary">${webviewText('Unified')}</button>
+        <button id="btn-wrap" class="secondary">${webviewText('Wrap')}</button>
+        <button id="btn-expand" class="secondary">${webviewText('Expand')}</button>
+        <button id="btn-keep-all" class="btn-keep-all">${webviewText('Keep All')}</button>
+        <button id="btn-reject-all" class="btn-reject-all">${webviewText('Reject All')}</button>
     </div>
     <div id="source-note" role="status" style="padding: 4px 12px;"></div>
     <div id="diff-container">
-        <div class="loading">Loading diff...</div>
+        <div class="loading">${webviewText('Loading diff...')}</div>
     </div>
 
     <script src="${diffsBundleUri}"></script>
     <script>
+        const messages = ${this.serializeForInlineScript(webviewDictionary())};
+        const t = (key, ...args) => {
+            const value = Object.prototype.hasOwnProperty.call(messages, key) ? messages[key] : key;
+            return value.replace(/\\{(\\d+)\\}/g, (match, index) => Number(index) < args.length ? String(args[Number(index)]) : match);
+        };
         const { FileDiff, parseDiffFromFile } = window.PierreDiffs || {};
         if (!FileDiff || !parseDiffFromFile) {
-            throw new Error('Failed to load local @pierre/diffs bundle.'); 
+            throw new Error(t('Failed to load local @pierre/diffs bundle.'));
         }
 
         const vscode = acquireVsCodeApi();
@@ -597,8 +603,8 @@ export class WebviewDiffPanel {
         let hasFileChange = ${!!fileChange};
         let isDeleted = ${fileChange?.isDeleted ?? false};
         let reviewKind = ${this.serializeForInlineScript(fileChange?.reviewKind ?? (fileChange?.unavailableReason ? 'unknown' : 'text'))};
-        let reviewReason = ${this.serializeForInlineScript(fileChange?.reviewReason ?? '')};
-        let unavailableReason = ${this.serializeForInlineScript(fileChange?.unavailableReason ?? '')};
+        let reviewReason = ${this.serializeForInlineScript(webviewReason(fileChange?.reviewReason) ?? '')};
+        let unavailableReason = ${this.serializeForInlineScript(webviewReason(fileChange?.unavailableReason) ?? '')};
         let baselineExists = ${this.serializeForInlineScript(fileChange?.baselineExists ?? null)};
         let currentExists = ${this.serializeForInlineScript(fileChange?.currentExists ?? null)};
         let baselineSize = ${this.serializeForInlineScript(fileChange?.baselineSize ?? null)};
@@ -673,12 +679,12 @@ export class WebviewDiffPanel {
             const reminderReady = !locked && largeFileReminder?.pending && !!largeFileReminderToken;
             btnKeepAll.hidden = !!largeFileReminder && !largeFileReminder.pending;
             btnRejectAll.hidden = !!largeFileReminder;
-            btnKeepAll.textContent = largeFileReminder ? 'Acknowledge Reminder' : reviewKind === 'opaque' ? 'Acknowledge' : 'Keep All';
+            btnKeepAll.textContent = largeFileReminder ? t('Acknowledge Reminder') : reviewKind === 'opaque' ? t('Acknowledge') : t('Keep All');
             btnKeepAll.title = largeFileReminder
-                ? 'Dismiss this metadata reminder only; preserve prior review evidence and Undo'
+                ? t('Dismiss this metadata reminder only; preserve prior review evidence and Undo')
                 : reviewKind === 'opaque'
-                ? 'Acknowledge this read-only file identity without modifying the workspace file'
-                : 'Accept all text changes in this file';
+                ? t('Acknowledge this read-only file identity without modifying the workspace file')
+                : t('Accept all text changes in this file');
             btnKeepAll.disabled = !(textReady || opaqueReady || reminderReady);
             btnRejectAll.disabled = !textReady;
         }
@@ -692,14 +698,14 @@ export class WebviewDiffPanel {
 
         function identitySummary() {
             const baseline = baselineExists === false
-                ? 'Baseline: missing'
-                : 'Baseline: exists' + (Number.isFinite(baselineSize) ? ' (' + formatBytes(baselineSize) + ')' : '');
+                ? t('Baseline: missing')
+                : t('Baseline: exists') + (Number.isFinite(baselineSize) ? ' (' + formatBytes(baselineSize) + ')' : '');
             const current = currentExists === false
-                ? 'Current: missing'
-                : 'Current: exists' + (Number.isFinite(currentSize) ? ' (' + formatBytes(currentSize) + ')' : '');
+                ? t('Current: missing')
+                : t('Current: exists') + (Number.isFinite(currentSize) ? ' (' + formatBytes(currentSize) + ')' : '');
             const fingerprints = [
-                baselineFingerprint ? 'Baseline SHA-256: ' + baselineFingerprint : '',
-                currentFingerprint ? 'Current SHA-256: ' + currentFingerprint : ''
+                baselineFingerprint ? t('Baseline SHA-256: ') + baselineFingerprint : '',
+                currentFingerprint ? t('Current SHA-256: ') + currentFingerprint : ''
             ].filter(Boolean);
             return [baseline, current, ...fingerprints].join(' · ');
         }
@@ -1003,8 +1009,8 @@ export class WebviewDiffPanel {
             
             const revertBtn = document.createElement('button');
             revertBtn.className = 'btn-revert';
-            revertBtn.innerHTML = 'Undo <span class="shortcut">⌘N</span>';
-            revertBtn.title = 'Revert this change (block ' + (blockIndex + 1) + ')';
+            revertBtn.innerHTML = t('Undo') + ' <span class="shortcut">⌘N</span>';
+            revertBtn.title = t('Revert this change (block {0})', blockIndex + 1);
             revertBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 sendBlockMutation('revertBlock', blockId, wrapper, reviewed);
@@ -1012,8 +1018,8 @@ export class WebviewDiffPanel {
 
             const keepBtn = document.createElement('button');
             keepBtn.className = 'btn-keep';
-            keepBtn.innerHTML = 'Keep <span class="shortcut">⌘Y</span>';
-            keepBtn.title = 'Accept this change (block ' + (blockIndex + 1) + ')';
+            keepBtn.innerHTML = t('Keep') + ' <span class="shortcut">⌘Y</span>';
+            keepBtn.title = t('Accept this change (block {0})', blockIndex + 1);
             keepBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 sendBlockMutation('keepBlock', blockId, wrapper, reviewed);
@@ -1027,7 +1033,34 @@ export class WebviewDiffPanel {
             return wrapper;
         }
 
+        // Pierre's local renderer has fixed English labels in its shadow DOM.
+        // Translate only presentation-only nodes; never touch source-code rows
+        // or replace the renderer's expand controls/event handlers.
+        let rendererLabelObserver;
+        function localizeRendererLabels() {
+            if (t('No newline at end of file') === 'No newline at end of file' ||
+                typeof MutationObserver === 'undefined') return;
+            const root = container.querySelector('diffs-container')?.shadowRoot;
+            if (!root) return;
+            const translate = () => {
+                root.querySelectorAll('[data-unmodified-lines]').forEach(label => {
+                    const match = /^(\\d+) unmodified (line|lines)$/.exec(label.textContent || '');
+                    if (match) label.textContent = t('{0} unmodified ' + match[2], match[1]);
+                });
+                root.querySelectorAll('[data-no-newline] [data-column-content], [data-error-stack]').forEach(label => {
+                    const before = label.textContent || '';
+                    const after = t(before);
+                    if (after !== before) label.textContent = after;
+                });
+            };
+            translate();
+            rendererLabelObserver = new MutationObserver(translate);
+            rendererLabelObserver.observe(root, {childList: true, subtree: true, characterData: true});
+        }
+
         function renderDiff(style) {
+            rendererLabelObserver?.disconnect();
+            rendererLabelObserver = undefined;
             const reviewed = { filePath, viewGeneration, reviewToken, opaqueReviewToken };
             const sourceNotice = document.getElementById('source-note');
             sourceNotice.textContent = sourceNote;
@@ -1039,13 +1072,13 @@ export class WebviewDiffPanel {
                 const notice = document.createElement('div');
                 notice.className = 'no-changes';
                 const current = largeFileReminder.currentExists
-                    ? 'Current: exists' + (Number.isFinite(largeFileReminder.currentSize) ? ' (' + formatBytes(largeFileReminder.currentSize) + ')' : '')
-                    : 'Current: deleted';
-                notice.textContent = (largeFileReminder.pending ? 'Large-file metadata reminder' : 'Large-file reminder acknowledged') +
-                    ' · ' + current + '. Content was not compared; same-size content edits are not detected. ' +
-                    (largeFileReminder.pending ? 'Acknowledge dismisses only this reminder and preserves prior review evidence and Undo.'
-                        : 'Prior review evidence and Undo are still retained.') +
-                    (largeFileReminder.retainedReview ? ' The prior review remains pending; no content baseline was accepted.' : '');
+                    ? t('Current: exists') + (Number.isFinite(largeFileReminder.currentSize) ? ' (' + formatBytes(largeFileReminder.currentSize) + ')' : '')
+                    : t('Current: deleted');
+                notice.textContent = (largeFileReminder.pending ? t('Large-file metadata reminder') : t('Large-file reminder acknowledged')) +
+                    ' · ' + current + t('. Content was not compared; same-size content edits are not detected. ') +
+                    (largeFileReminder.pending ? t('Acknowledge dismisses only this reminder and preserves prior review evidence and Undo.')
+                        : t('Prior review evidence and Undo are still retained.')) +
+                    (largeFileReminder.retainedReview ? t(' The prior review remains pending; no content baseline was accepted.') : '');
                 container.appendChild(notice);
                 updateToolbarMutationState();
                 return;
@@ -1054,7 +1087,7 @@ export class WebviewDiffPanel {
             if (reviewKind === 'opaque') {
                 const notice = document.createElement('div');
                 notice.className = 'no-changes';
-                notice.textContent = 'Read-only file change: ' + (reviewReason || 'Content is not text-reviewable') +
+                notice.textContent = t('Read-only file change: ') + (reviewReason || t('Content is not text-reviewable')) +
                     (identitySummary() ? ' · ' + identitySummary() : '');
                 container.appendChild(notice);
                 updateToolbarMutationState();
@@ -1064,7 +1097,7 @@ export class WebviewDiffPanel {
             if (reviewKind === 'unknown' || unavailableReason) {
                 const notice = document.createElement('div');
                 notice.className = 'no-changes';
-                notice.textContent = 'Review status unknown: ' + (reviewReason || unavailableReason || 'Evidence is incomplete');
+                notice.textContent = t('Review status unknown: ') + (reviewReason || unavailableReason || t('Evidence is incomplete'));
                 container.appendChild(notice);
                 updateToolbarMutationState();
                 return;
@@ -1074,7 +1107,7 @@ export class WebviewDiffPanel {
             if (hasFileChange && oldFile.contents === newFile.contents && changeBlocks.length === 0) {
                 const notice = document.createElement('div');
                 notice.className = 'no-changes';
-                notice.textContent = isDeleted ? 'Empty file deleted — Keep or Revert this file.' : 'Empty file created — Keep or Revert this file.';
+                notice.textContent = isDeleted ? t('Empty file deleted — Keep or Revert this file.') : t('Empty file created — Keep or Revert this file.');
                 container.appendChild(notice);
                 updateToolbarMutationState();
                 return;
@@ -1085,7 +1118,7 @@ export class WebviewDiffPanel {
             const hasBlocks = changeBlocks.length > 0;
             
             if (!hasContentDiff && !hasBlocks) {
-                container.innerHTML = '<div class="no-changes"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>No changes detected</span></div>';
+                container.innerHTML = '<div class="no-changes"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>${webviewText('No changes detected')}</span></div>';
                 updateToolbarMutationState();
                 return;
             }
@@ -1119,6 +1152,7 @@ export class WebviewDiffPanel {
                 containerWrapper: container,
             });
 
+            localizeRendererLabels();
             btnSplit.classList.toggle('secondary', style !== 'split');
             btnUnified.classList.toggle('secondary', style !== 'unified');
             btnWrap.classList.toggle('secondary', !currentWrap);
@@ -1192,7 +1226,7 @@ export class WebviewDiffPanel {
                 if (!ok) {
                     waitingForRefresh = false;
                     updateToolbarMutationState();
-                    const errorMessage = typeof message.error === 'string' ? message.error : 'Unknown error';
+                    const errorMessage = typeof message.error === 'string' ? message.error : t('Unknown error');
                     console.warn('[diff-tracker] action failed', { requestId, error: errorMessage });
                     renderDiff(currentStyle);
                     return;

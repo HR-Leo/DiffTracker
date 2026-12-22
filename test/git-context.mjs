@@ -7,6 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { englishL10n } from './english-l10n-fixture.mjs';
 const repoRoot=mkdtempSync(path.join(os.tmpdir(),'difftracker-adapter-'));
 mkdirSync(path.join(repoRoot,'.git'));
 import Module, { createRequire } from 'node:module';
@@ -163,9 +164,10 @@ test('Issue #28 deactivate waits for queued Git prompt-state persistence',async(
     let finish;
     const slowWrite=new Promise(resolve=>{finish=resolve;});
     const sandbox={
+        ...englishL10n,
         pendingGitPromptWrites:slowWrite,
         gitContextMonitor:{dispose:()=>order.push('monitor stopped')},
-        diffTracker:{dispose:async()=>{order.push('tracker stopped');}},
+        diffTracker:{dispose:async(extensionHostShutdown)=>{assert.equal(extensionHostShutdown,true,'real deactivation must request shutdown-safe persistence');order.push('tracker stopped');}},
         decorationManager:undefined,statusBarManager:undefined,
         originalContentProvider:undefined,inlineContentProvider:undefined,
         codeLensProvider:undefined,settingsTreeDataProvider:undefined,diffTreeDataProvider:undefined,
@@ -196,6 +198,7 @@ test('production start blocks invalid monitoring scope configuration',async()=>{
     assert.equal(declarations.length,1);
     const calls=[];
     const sandbox={
+        ...englishL10n,
         recordingRequest:0,
         restoreOutcome:'absent',
         runningExtensionTests:true,
@@ -232,6 +235,7 @@ test('production start revalidates scope after rebuild confirmation',async()=>{
         consented:true
     };
     const sandbox={
+        ...englishL10n,
         restoreOutcome:'restored',
         runningExtensionTests:true,
         gitContextMonitor:{whenReady:async()=>true,isReady:()=>true,getSnapshots:()=>[]},
@@ -266,6 +270,7 @@ test('production start blocks reset Workspace scope when configured effective di
     assert.equal(declarations.length,1);
     const calls=[];
     const sandbox={
+        ...englishL10n,
         restoreOutcome:'restored',
         runningExtensionTests:true,
         gitContextMonitor:{whenReady:async()=>true,isReady:()=>true,getSnapshots:()=>[]},
@@ -294,6 +299,7 @@ test('production start blocks an unapplied configured scope revision',async()=>{
     assert.equal(declarations.length,1);
     const calls=[];
     const sandbox={
+        ...englishL10n,
         restoreOutcome:'restored',
         runningExtensionTests:true,
         gitContextMonitor:{whenReady:async()=>true,isReady:()=>true,getSnapshots:()=>[]},
@@ -322,7 +328,7 @@ for(const scenario of ['fresh','stopped','restored']) test(`production activatio
     const visit=node=>{if(ts.isVariableDeclaration(node)&&names.has(node.name.getText(source)))declarations.push(`const ${node.getText(source)};`);ts.forEachChild(node,visit);};visit(source);
     assert.equal(declarations.length,5);
     let release;const ready=new Promise(resolve=>{release=resolve;});const calls=[];let recording=scenario==='restored';
-    const sandbox={restoreOutcome:scenario==='restored'?'restored':'absent',runningExtensionTests:true,
+    const sandbox={ ...englishL10n, restoreOutcome:scenario==='restored'?'restored':'absent',runningExtensionTests:true,
         diffTracker:{getMonitoringLifecycleStatus:()=>({disposed:false,recoveryBlocked:false}),isRecoveryBlocked:()=>false,getIsRecording:()=>recording,getBaselineState:()=> 'idle',getTrackedChanges:()=>[],
             startRecording:()=>{recording=true;calls.push('start');return true;},stopRecording:()=>{recording=false;calls.push('stop');},
             setBaselineGitContexts:()=>calls.push('capture'),reconcileRestoredGitContexts:()=>calls.push('reconcile'),
@@ -353,7 +359,7 @@ for(const scenario of ['delayed','immediate','unavailable','recovered','incomple
     const handler=[];const visit=node=>{if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='handleGitContextEvent')handler.push(`const ${node.getText(source)};`);ts.forEachChild(node,visit);};visit(source);
     const calls=[];let callback,pending=false,releaseStart;const starting=new Promise(resolve=>{releaseStart=resolve;});
     const restored=scenario==='recovered'||scenario==='incomplete'?scenario:'restored';
-    const sandbox={context:{subscriptions:[],storageUri:undefined,workspaceState:{get:()=>undefined,update:async()=>{}}},runningExtensionTests:true,
+    const sandbox={ ...englishL10n, context:{subscriptions:[],storageUri:undefined,workspaceState:{get:()=>undefined,update:async()=>{}}},runningExtensionTests:true,
         MonitoringScopeController:class {
             constructor(){}
             reconcileRequestedScope(){}
@@ -407,7 +413,7 @@ for (const outcome of ['absent', 'blocked', 'restored', 'recovered', 'incomplete
         const policy=activation.body.statements.find(node=>ts.isIfStatement(node)&&node.getText(source).includes('updateVisibleDecorations();')&&node.getText(source).includes('autoStartRecording'));
         assert.ok(policy);
         let starts=0;
-        const sandbox={restoreOutcome:outcome,updateVisibleDecorations(){},startRecordingFlow(){starts++;},
+        const sandbox={ ...englishL10n, restoreOutcome:outcome,updateVisibleDecorations(){},startRecordingFlow(){starts++;},
             diffTracker:{getPersistenceIssue:()=>undefined},vscode:{workspace:{getConfiguration:()=>({get:()=>enabled})},window:{showWarningMessage(){}}}};
         vm.runInNewContext(ts.transpileModule(policy.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
         assert.equal(starts,outcome==='absent'&&enabled?1:0);

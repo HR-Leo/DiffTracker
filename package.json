@@ -1,7 +1,7 @@
 {
   "name": "code-diff-tracker",
   "displayName": "Code Diff Tracker",
-  "description": "Review, keep, and safely revert workspace file changes in real time",
+  "description": "%extension.description%",
   "version": "0.8.17",
   "publisher": "lengmh",
   "author": "TinyTigerPan (Fork from Wizyoung)",
@@ -35,7 +35,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "Code Diff Tracker reads and can restore workspace file contents."
+      "description": "%workspace.untrusted%"
     }
   },
   "main": "./out/extension.js",
@@ -61,16 +61,16 @@
       "diffTracker": [
         {
           "id": "diffTracker.changesView",
-          "name": "Change Recording"
+          "name": "%view.changesView%"
         },
         {
           "id": "diffTracker.commentsView",
-          "name": "Comments",
+          "name": "%view.commentsView%",
           "when": "workspaceFolderCount > 0 && isWorkspaceTrusted"
         },
         {
           "id": "diffTracker.settingsView",
-          "name": "Settings"
+          "name": "%view.settingsView%"
         }
       ]
     },
@@ -80,27 +80,27 @@
         "diffTracker.showDeletedLinesBadge": {
           "type": "boolean",
           "default": true,
-          "description": "Show a badge indicating deleted lines"
+          "description": "%setting.showDeletedLinesBadge.description%"
         },
         "diffTracker.showCodeLens": {
           "type": "boolean",
           "default": true,
-          "description": "Show CodeLens actions (Revert/Keep) above change blocks"
+          "description": "%setting.showCodeLens.description%"
         },
         "diffTracker.highlightAddedLines": {
           "type": "boolean",
           "default": true,
-          "description": "Highlight added lines with green background"
+          "description": "%setting.highlightAddedLines.description%"
         },
         "diffTracker.highlightModifiedLines": {
           "type": "boolean",
           "default": true,
-          "description": "Highlight modified lines with blue background"
+          "description": "%setting.highlightModifiedLines.description%"
         },
         "diffTracker.highlightWordChanges": {
           "type": "boolean",
           "default": true,
-          "description": "Highlight word-level changes within modified lines"
+          "description": "%setting.highlightWordChanges.description%"
         },
         "diffTracker.defaultOpenMode": {
           "type": "string",
@@ -114,19 +114,27 @@
             "nativeReview"
           ],
           "enumDescriptions": [
-            "Open interactive webview diff panel",
-            "Open inline diff editor (read-only)",
-            "Open VS Code side-by-side diff editor",
-            "Open original file directly",
-            "Open split view: left original file, right webview diff panel",
-            "Open version-bound Native Review snapshots for text; use the webview for read-only or unknown resources"
+            "%setting.defaultOpenMode.enum.webview%",
+            "%setting.defaultOpenMode.enum.inline%",
+            "%setting.defaultOpenMode.enum.sideBySide%",
+            "%setting.defaultOpenMode.enum.original%",
+            "%setting.defaultOpenMode.enum.splitOriginalWebview%",
+            "%setting.defaultOpenMode.enum.nativeReview%"
           ],
-          "description": "Default open mode when clicking a changed file in Code Diff Tracker"
+          "description": "%setting.defaultOpenMode.description%",
+          "enumItemLabels": [
+            "%setting.defaultOpenMode.label.webview%",
+            "%setting.defaultOpenMode.label.inline%",
+            "%setting.defaultOpenMode.label.sideBySide%",
+            "%setting.defaultOpenMode.label.original%",
+            "%setting.defaultOpenMode.label.splitOriginalWebview%",
+            "%setting.defaultOpenMode.label.nativeReview%"
+          ]
         },
         "diffTracker.openWebviewBeside": {
           "type": "boolean",
           "default": false,
-          "description": "When opening Webview diff, place it in a side editor group instead of the current one"
+          "description": "%setting.openWebviewBeside.description%"
         },
         "diffTracker.webviewDiffStyle": {
           "type": "string",
@@ -137,22 +145,26 @@
           "default": "split",
           "scope": "window",
           "enumDescriptions": [
-            "Show original and current lines side by side.",
-            "Show original and current lines in one column."
+            "%setting.webviewDiffStyle.enum.split%",
+            "%setting.webviewDiffStyle.enum.unified%"
           ],
-          "description": "Initial layout for a new WebView diff panel. Toolbar changes stay in that panel; close and reopen it to apply a changed default."
+          "description": "%setting.webviewDiffStyle.description%",
+          "enumItemLabels": [
+            "%setting.webviewDiffStyle.label.split%",
+            "%setting.webviewDiffStyle.label.unified%"
+          ]
         },
         "diffTracker.webviewWordWrap": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Wrap long lines in a new WebView diff panel. Toolbar changes stay in that panel; close and reopen it to apply a changed default."
+          "description": "%setting.webviewWordWrap.description%"
         },
         "diffTracker.webviewExpandUnchanged": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Show all unchanged context lines in a new WebView diff panel (the Expand toolbar control). Toolbar changes stay in that panel; close and reopen it to apply a changed default."
+          "description": "%setting.webviewExpandUnchanged.description%"
         },
         "diffTracker.watchExclude": {
           "type": "array",
@@ -189,24 +201,24 @@
               }
             ]
           },
-          "description": "Requested explicit exclusions for this workspace. Structured entries use restricted gitignore-style patterns without ! negation. Legacy Global string entries remain protected until migration."
+          "description": "%setting.watchExclude.description%"
         },
         "diffTracker.onlyTrackVSCodeChanges": {
           "type": "boolean",
           "default": false,
           "deprecationMessage": "Deprecated. Use diffTracker.onlyTrackAutomatedChanges instead.",
-          "description": "Deprecated alias for automation-only tracking."
+          "description": "%setting.onlyTrackVSCodeChanges.description%"
         },
         "diffTracker.enableSourceTracking": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Enable experimental change-source hints for Vibe Coding Only. Uncertain changes remain pending for review. Turning this off hides source hints while preserving baseline and observation warnings."
+          "description": "%setting.enableSourceTracking.description%"
         },
         "diffTracker.onlyTrackAutomatedChanges": {
           "type": "boolean",
           "default": false,
-          "description": "Track external and tagged automation changes. Editor changes without reliable source information remain visible for review; saving does not automatically accept them."
+          "description": "%setting.onlyTrackAutomatedChanges.description%"
         },
         "diffTracker.monitoringScope": {
           "type": "string",
@@ -217,10 +229,14 @@
           "default": "rules",
           "scope": "window",
           "enumDescriptions": [
-            "Use ordinary ignore policy, with explicit DiffTracker includes/excludes applied by the monitoring-scope manager.",
-            "Request monitoring of all monitorable workspace resources except explicit DiffTracker exclusions."
+            "%setting.monitoringScope.enum.rules%",
+            "%setting.monitoringScope.enum.wholeWorkspace%"
           ],
-          "description": "Requested monitoring scope for this workspace. Scope expansion requires local confirmation before it becomes effective."
+          "description": "%setting.monitoringScope.description%",
+          "enumItemLabels": [
+            "%setting.monitoringScope.label.rules%",
+            "%setting.monitoringScope.label.wholeWorkspace%"
+          ]
         },
         "diffTracker.watchInclude": {
           "type": "array",
@@ -249,228 +265,228 @@
               }
             }
           },
-          "description": "Requested explicit workspace-relative paths to include. Folder-scoped entries require a unique workspace folder name."
+          "description": "%setting.watchInclude.description%"
         },
         "diffTracker.nativeQuickDiff": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Opt in to the Code Diff Tracker Quick Diff provider. Its menu opens a read-only, version-bound Native Review snapshot; it does not apply unversioned Quick Diff hunks."
+          "description": "%setting.nativeQuickDiff.description%"
         },
         "diffTracker.promptOnGitBranchChange": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "While recording, prompt to archive and rebuild after a Git context change. Never archives automatically or prompts while stopped."
+          "description": "%setting.promptOnGitBranchChange.description%"
         },
         "diffTracker.autoStartRecording": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Start recording in a new workspace with no saved session. Saved stopped sessions remain stopped; active sessions resume normally."
+          "description": "%setting.autoStartRecording.description%"
         },
         "diffTracker.onlyRecordReviewableText": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Record only safely reviewable text for new resources. Use the Diff Tracker settings sidebar to remove verified non-reviewable pending items when enabling. Previously skipped content requires an explicit new baseline before text review."
+          "description": "%setting.onlyRecordReviewableText.description%"
         },
         "diffTracker.autoOpenNextPendingFile": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "After a successful single-file review resolves all pending changes in that file, open the next pending file unless you switched editors. Batch actions do not navigate."
+          "description": "%setting.autoOpenNextPendingFile.description%"
         }
       }
     },
     "commands": [
       {
         "command": "diffTracker.comments.add",
-        "title": "Add Review Comment",
+        "title": "%command.comments.add%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.comments.copyInstructions",
-        "title": "Copy Agent Instructions",
+        "title": "%command.comments.copyInstructions%",
         "category": "Code Diff Tracker",
         "icon": "$(copy)"
       },
       {
         "command": "diffTracker.comments.filter",
-        "title": "Filter Comments",
+        "title": "%command.comments.filter%",
         "category": "Code Diff Tracker",
         "icon": "$(filter)"
       },
       {
         "command": "diffTracker.comments.refresh",
-        "title": "Refresh Comments",
+        "title": "%command.comments.refresh%",
         "category": "Code Diff Tracker",
         "icon": "$(refresh)"
       },
       {
         "command": "diffTracker.comments.resolve",
-        "title": "Resolve Comment",
+        "title": "%command.comments.resolve%",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.comments.reopen",
-        "title": "Reopen Comment",
+        "title": "%command.comments.reopen%",
         "icon": "$(issue-reopened)"
       },
       {
         "command": "diffTracker.comments.reply",
-        "title": "Reply to Comment",
+        "title": "%command.comments.reply%",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "diffTracker.comments.submit",
-        "title": "Reply"
+        "title": "%command.comments.submit%"
       },
       {
         "command": "diffTracker.comments.reattach",
-        "title": "Reattach to Selection"
+        "title": "%command.comments.reattach%"
       },
       {
         "command": "diffTracker.comments.showDiff",
-        "title": "Review File Changes",
+        "title": "%command.comments.showDiff%",
         "icon": "$(diff)"
       },
       {
         "command": "diffTracker.toggleRecording",
-        "title": "Toggle Recording",
+        "title": "%command.toggleRecording%",
         "category": "Code Diff Tracker",
         "icon": "$(record)"
       },
       {
         "command": "diffTracker.startRecording",
-        "title": "Start Recording",
+        "title": "%command.startRecording%",
         "category": "Code Diff Tracker",
         "icon": "$(record)"
       },
       {
         "command": "diffTracker.retrySavedSessionRecovery",
-        "title": "Retry Saved Review Recovery",
+        "title": "%command.retrySavedSessionRecovery%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.discardSavedSessionRecovery",
-        "title": "Discard Saved Session Recovery Files",
+        "title": "%command.discardSavedSessionRecovery%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.stopRecording",
-        "title": "Stop Recording",
+        "title": "%command.stopRecording%",
         "category": "Code Diff Tracker",
         "icon": "$(debug-stop)"
       },
       {
         "command": "diffTracker.showDiffs",
-        "title": "Show Diffs",
+        "title": "%command.showDiffs%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.clearDiffs",
-        "title": "Clear Pending Diffs",
+        "title": "%command.clearDiffs%",
         "category": "Code Diff Tracker",
         "icon": "$(clear-all)"
       },
       {
         "command": "diffTracker.revertAllChanges",
-        "title": "Revert Text Changes",
+        "title": "%command.revertAllChanges%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
       {
         "command": "diffTracker.keepAllChanges",
-        "title": "Accept / Acknowledge All Changes",
+        "title": "%command.keepAllChanges%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.undoLastRevert",
-        "title": "Undo Last Revert",
+        "title": "%command.undoLastRevert%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
       {
         "command": "diffTracker.rebuildGitBaseline",
-        "title": "Archive and Rebuild Paused Git Baseline",
+        "title": "%command.rebuildGitBaseline%",
         "category": "Code Diff Tracker",
         "icon": "$(repo-pull)"
       },
       {
         "command": "diffTracker.restoreArchivedGitReview",
-        "title": "Restore Archived Git Review",
+        "title": "%command.restoreArchivedGitReview%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.acknowledgeOpaqueChange",
-        "title": "Acknowledge Read-only Change",
+        "title": "%command.acknowledgeOpaqueChange%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.acknowledgeLargeFileReminder",
-        "title": "Acknowledge Large-file Reminder",
+        "title": "%command.acknowledgeLargeFileReminder%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.acceptFile",
-        "title": "Accept File Changes",
+        "title": "%command.acceptFile%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.acceptFolderText",
-        "title": "Accept Text Changes in Folder",
+        "title": "%command.acceptFolderText%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.revertFolderText",
-        "title": "Revert Text Changes in Folder",
+        "title": "%command.revertFolderText%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
       {
         "command": "diffTracker.acknowledgeFolderOpaque",
-        "title": "Acknowledge Read-only Changes in Folder",
+        "title": "%command.acknowledgeFolderOpaque%",
         "category": "Code Diff Tracker",
         "icon": "$(check-all)"
       },
       {
         "command": "diffTracker.resetUnknownBaseline",
-        "title": "Reset Unknown Baseline (Current Disk State)",
+        "title": "%command.resetUnknownBaseline%",
         "category": "Code Diff Tracker",
         "icon": "$(refresh)"
       },
       {
         "command": "diffTracker.resetAllUnknownBaselines",
-        "title": "Reset All Unknown Baselines (Current Disk State)",
+        "title": "%command.resetAllUnknownBaselines%",
         "category": "Code Diff Tracker",
         "icon": "$(refresh)"
       },
       {
         "command": "diffTracker.revertFile",
-        "title": "Revert File",
+        "title": "%command.revertFile%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
       {
         "command": "diffTracker.showInlineDiff",
-        "title": "Show Inline Diff",
+        "title": "%command.showInlineDiff%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.showSideBySideDiff",
-        "title": "Show Side-by-Side Diff",
+        "title": "%command.showSideBySideDiff%",
         "category": "Code Diff Tracker",
         "icon": "$(split-horizontal)"
       },
       {
         "command": "diffTracker.showSideBySideDiffActive",
-        "title": "Show Side-by-Side Diff (Active)",
+        "title": "%command.showSideBySideDiffActive%",
         "category": "Code Diff Tracker",
         "icon": {
           "dark": "resources/diff-sbs-dark.svg",
@@ -479,7 +495,7 @@
       },
       {
         "command": "diffTracker.showInlineDiffActive",
-        "title": "Show Inline Diff (Active)",
+        "title": "%command.showInlineDiffActive%",
         "category": "Code Diff Tracker",
         "icon": {
           "dark": "resources/diff-inline-dark.svg",
@@ -488,155 +504,155 @@
       },
       {
         "command": "diffTracker.revertBlock",
-        "title": "Revert Block",
+        "title": "%command.revertBlock%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.keepBlock",
-        "title": "Keep Block",
+        "title": "%command.keepBlock%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.goToBlock",
-        "title": "Go to Block",
+        "title": "%command.goToBlock%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.openOriginalFile",
-        "title": "Open Original File",
+        "title": "%command.openOriginalFile%",
         "category": "Code Diff Tracker",
         "icon": "$(go-to-file)"
       },
       {
         "command": "diffTracker.openDiffDefault",
-        "title": "Open with Code Diff Tracker",
+        "title": "%command.openDiffDefault%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.revertAllBlocksInFile",
-        "title": "Revert All Changes in File",
+        "title": "%command.revertAllBlocksInFile%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.keepAllBlocksInFile",
-        "title": "Keep All Changes in File",
+        "title": "%command.keepAllBlocksInFile%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.showWebviewDiff",
-        "title": "Show Webview Diff",
+        "title": "%command.showWebviewDiff%",
         "category": "Code Diff Tracker",
         "icon": "$(preview)"
       },
       {
         "command": "diffTracker.showWebviewDiffActive",
-        "title": "Show Webview Diff (Active)",
+        "title": "%command.showWebviewDiffActive%",
         "category": "Code Diff Tracker",
         "icon": "$(preview)"
       },
       {
         "command": "diffTracker.showOriginalAndWebviewSplit",
-        "title": "Show Split: Original | Webview",
+        "title": "%command.showOriginalAndWebviewSplit%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.selectDefaultOpenMode",
-        "title": "Select Default Open Mode",
+        "title": "%command.selectDefaultOpenMode%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.selectWebviewDiffStyle",
-        "title": "Select Default WebView Diff Layout",
+        "title": "%command.selectWebviewDiffStyle%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.excludeCoverageSubtree",
-        "title": "Add This Subtree to Explicit Excludes",
+        "title": "%command.excludeCoverageSubtree%",
         "category": "Code Diff Tracker",
         "icon": "$(eye-closed)"
       },
       {
         "command": "diffTracker.manageMonitoringScope",
-        "title": "Manage Monitoring Scope",
+        "title": "%command.manageMonitoringScope%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.applyPendingScope",
-        "title": "Apply Pending Scope",
+        "title": "%command.applyPendingScope%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.retryScopePreparation",
-        "title": "Retry Scope Preparation",
+        "title": "%command.retryScopePreparation%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.recheckObservationCoverage",
-        "title": "Check Observation Coverage",
+        "title": "%command.recheckObservationCoverage%",
         "category": "Code Diff Tracker",
         "icon": "$(refresh)"
       },
       {
         "command": "diffTracker.rebuildObservationCoverage",
-        "title": "Rebuild Observation Coverage",
+        "title": "%command.rebuildObservationCoverage%",
         "category": "Code Diff Tracker",
         "icon": "$(sync)"
       },
       {
         "command": "diffTracker.migrateLegacyWatchRules",
-        "title": "Migrate Legacy Watch Rules",
+        "title": "%command.migrateLegacyWatchRules%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.restoreEffectiveScopeConfiguration",
-        "title": "Restore Effective Scope Configuration",
+        "title": "%command.restoreEffectiveScopeConfiguration%",
         "category": "Code Diff Tracker"
       },
       {
         "command": "diffTracker.nativeReview.openFile",
-        "title": "Open Native Review Snapshot",
+        "title": "%command.nativeReview.openFile%",
         "category": "Code Diff Tracker",
         "icon": "$(open-preview)"
       },
       {
         "command": "diffTracker.nativeReview.openChanges",
-        "title": "Review Text Changes Natively",
+        "title": "%command.nativeReview.openChanges%",
         "category": "Code Diff Tracker",
         "icon": "$(diff-multiple)"
       },
       {
         "command": "diffTracker.nativeReview.openFromQuickDiff",
-        "title": "Open Native Review Snapshot",
+        "title": "%command.nativeReview.openFromQuickDiff%",
         "category": "Code Diff Tracker",
         "icon": "$(open-preview)"
       },
       {
         "command": "diffTracker.nativeReview.keepFile",
-        "title": "Keep Reviewed File",
+        "title": "%command.nativeReview.keepFile%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.nativeReview.revertFile",
-        "title": "Revert Reviewed File",
+        "title": "%command.nativeReview.revertFile%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
       {
         "command": "diffTracker.nativeReview.keepSelectedBlock",
-        "title": "Keep Selected Whole Block",
+        "title": "%command.nativeReview.keepSelectedBlock%",
         "category": "Code Diff Tracker",
         "icon": "$(check)"
       },
       {
         "command": "diffTracker.nativeReview.revertSelectedBlock",
-        "title": "Revert Selected Whole Block",
+        "title": "%command.nativeReview.revertSelectedBlock%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
       {
         "command": "diffTracker.excludeResource",
-        "title": "Stop Recording This File or Folder",
+        "title": "%command.excludeResource%",
         "category": "Code Diff Tracker"
       }
     ],
@@ -1012,7 +1028,8 @@
     "test:monitoring-scope": "node test/monitoring-scope.mjs",
     "test:stage2-probes": "node test/known-p0.mjs",
     "test:legacy-manual-policy": "node test/legacy-manual-policy.mjs",
-    "test": "npm run test:webview-anchors && npm run test:similarity-pairing && npm run test:paths && npm run test:comments && npm run test:monitoring-scope && npm run test:tracker-safety && npm run test:review-ui && npm run test:git-context && npm run test:git-repositories && npm run test:host-fixture"
+    "test": "npm run test:webview-anchors && npm run test:similarity-pairing && npm run test:paths && npm run test:comments && npm run test:monitoring-scope && npm run test:tracker-safety && npm run test:review-ui && npm run test:git-context && npm run test:git-repositories && npm run test:host-fixture && npm run test:l10n",
+    "test:l10n": "node --test test/native-l10n.mjs test/webview-l10n.mjs"
   },
   "devDependencies": {
     "@pierre/diffs": "1.0.10",
@@ -1030,5 +1047,6 @@
   "dependencies": {
     "diff": "^8.0.3",
     "ignore": "^5.3.2"
-  }
+  },
+  "l10n": "./l10n"
 }

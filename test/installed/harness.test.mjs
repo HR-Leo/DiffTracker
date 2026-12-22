@@ -85,6 +85,15 @@ test('only the unrelated driver is launched as a development extension', () => {
     assert.match(suite, /extension\.activate\(\)/);
     assert.match(suite, /driver\.storageUri/);
 });
+test('only genuine released V3 fixture creation uses the historical VS Code Host', () => {
+    const runner = readFileSync(new URL('./run.mjs', import.meta.url), 'utf8');
+    assert.equal(RELEASE.fixtureHostVersion, '1.148.0');
+    assert.match(runner, /candidate: await downloadAndUnzipVSCode\('stable'\)/);
+    assert.match(runner, /released: await downloadAndUnzipVSCode\(RELEASE\.fixtureHostVersion\)/);
+    assert.match(runner, /phase\(upgrade, 'released-prepare', 'released'\)/);
+    assert.match(runner, /phase\(upgrade, 'candidate-upgrade', 'candidate'\)/);
+    assert.match(runner, /assert\.equal\(existsSync\(path\.join\(path\.dirname\(evidence\.statePath\), 'session-state\.unsaved'\)\), false\)/);
+});
 test('installed job resolves its temporary path after runner assignment', () => {
     const workflow = readFileSync(new URL('../../.github/workflows/verification.yml', import.meta.url), 'utf8');
     const installed = workflow.split('  installed-extension-host:\n')[1].split('\n  downgrade-compatibility:')[0];

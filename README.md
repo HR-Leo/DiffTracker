@@ -78,6 +78,10 @@ The project retains the MIT license and upstream attribution. The Marketplace ex
 - Deleted-line badges, CodeLens actions, and hover details
 - Settings panel and unified **Manage Monitoring Scope** editor with literal includes and restricted `.gitignore`-style excludes
 
+## Interface language
+
+Code Diff Tracker uses the VS Code display language. Choose Simplified Chinese (`zh-cn`) and reload VS Code to use the localized interface. English remains the default.
+
 ## Usage
 
 1. Open **Code Diff Tracker** from the Activity Bar.

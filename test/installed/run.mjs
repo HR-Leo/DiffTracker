@@ -85,19 +85,24 @@ const summary = status => ({
     mode: finalMode ? 'final-release-vsix' : 'internal-rc',
     warning: finalMode ? 'Exact final VSIX acceptance evidence; publication requires separate authorization.' : 'INTERNAL TEST EVIDENCE. DO NOT PUBLISH THE STAGED VSIX.',
     status, artifact, release: { ...RELEASE, entryHash: packages.released.entryHash }, results,
-    boundaries: 'Ubuntu Stable only. Real second VS Code process and installed product activation; not a Reload Window menu test. Released opaque migration is not established. Existing three development Host jobs retain their independent coverage.'
+    boundaries: 'Candidate: current Ubuntu Stable. Official 0.7.2 upgrade seed: pinned historical Ubuntu Host. Real second VS Code process and installed product activation; not a Reload Window menu test. Released opaque migration is not established. Existing three development Host jobs retain their independent coverage.'
 });
 let succeeded = false;
 try {
-    const executable = await downloadAndUnzipVSCode('stable');
-    const [cli, ...cliPrefix] = resolveCliArgsFromVSCodeExecutablePath(executable, { reuseMachineInstall: true });
-    const cliArgs = fixture => [...cliPrefix, '--no-sandbox', `--user-data-dir=${fixture.userData}`, `--extensions-dir=${fixture.extensions}`];
+    const executables = {
+        candidate: await downloadAndUnzipVSCode('stable'),
+        // 0.7.2 is immutable. Seed genuine V3 state with its known-good host;
+        // install and activate the upgrade candidate on current Stable.
+        released: await downloadAndUnzipVSCode(RELEASE.fixtureHostVersion)
+    };
     const install = (fixture, kind) => {
         revalidate();
+        const [cli, ...cliPrefix] = resolveCliArgsFromVSCodeExecutablePath(executables[kind], { reuseMachineInstall: true });
+        const cliArgs = [...cliPrefix, '--no-sandbox', `--user-data-dir=${fixture.userData}`, `--extensions-dir=${fixture.extensions}`];
         const pkg = packages[kind];
-        execFileSync(cli, [...cliArgs(fixture), '--install-extension', pkg.file, '--force'],
+        execFileSync(cli, [...cliArgs, '--install-extension', pkg.file, '--force'],
             { stdio: 'inherit', timeout: 90_000 });
-        const installed = execFileSync(cli, [...cliArgs(fixture), '--list-extensions', '--show-versions'],
+        const installed = execFileSync(cli, [...cliArgs, '--list-extensions', '--show-versions'],
             { encoding: 'utf8', timeout: 45_000 });
         assert.ok(installed.split(/\r?\n/).includes(`${ID}@${pkg.manifest.version}`), installed);
     };
@@ -107,7 +112,7 @@ try {
         const port = await freePort();
         const report = path.join(artifactRoot, `${name}.json`);
         await runTests({
-            vscodeExecutablePath: executable,
+            vscodeExecutablePath: executables[kind],
             // NEVER the product checkout: this unrelated driver owns test mode.
             extensionDevelopmentPath: path.join(ROOT, 'test/installed/driver'),
             extensionTestsPath: path.join(ROOT, 'test/installed/suite.cjs'),
@@ -129,6 +134,9 @@ try {
         const evidence = JSON.parse(readFileSync(report, 'utf8'));
         assert.equal(evidence.phase, name);
         assert.equal(evidence.status, 'passed');
+        assert.match(evidence.vscodeVersion, /^\d+\.\d+\.\d+$/, 'a versioned VS Code Host is required');
+        const expectedHost = kind === 'released' ? RELEASE.fixtureHostVersion : results[0]?.vscodeVersion;
+        if (expectedHost) { assert.equal(evidence.vscodeVersion, expectedHost, `${name} VS Code Host`); }
         // Product shutdown is part of the boundary, not a direct dispose call.
         const state = JSON.parse(readFileSync(evidence.statePath, 'utf8'));
         assert.equal(state.isRecording, evidence.recording);

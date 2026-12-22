@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { webviewText, webviewLanguage, webviewMeta, webviewReason, webviewDiagnostics } from './utils/webviewL10n';
 import { DiffTracker } from './diffTracker';
 import { MonitoringScopeApplyOutcome, MonitoringScopeConfirmation, MonitoringScopeController, QuickExclusionProposal, ScopeOperationReportToken } from './monitoringScopeController';
 import { MonitoringScopeRequest } from './monitoringScope';
@@ -64,7 +65,7 @@ export class WatchExcludePanel {
 
         const panel = vscode.window.createWebviewPanel(
             'diffTrackerMonitoringScope',
-            'Code Diff Tracker: Manage Monitoring Scope',
+            webviewText('Code Diff Tracker: Manage Monitoring Scope'),
             column ?? vscode.ViewColumn.Active,
             {
                 enableScripts: true,
@@ -125,14 +126,14 @@ export class WatchExcludePanel {
         };
         if (['saveAndApply','saveRequest','completeLegacyMigration'].includes(message.command) &&
             typeof message.draftRevision === 'number' && message.draftRevision < this.draftRevision) {
-            void this.panel.webview.postMessage({command:'scopeOperation',actionId:message.actionId,
+            void this.postDisplayMessage({command:'scopeOperation',actionId:message.actionId,
                 outcome:rejected('A newer editor draft exists. The older save was not performed.')});
             await this.postStatus();
             return;
         }
         if (this.actionInProgress && message.command !== 'testPath') {
             if (message.actionId !== this.activeActionId) {
-                void this.panel.webview.postMessage({command:'scopeOperation',actionId:message.actionId,
+                void this.postDisplayMessage({command:'scopeOperation',actionId:message.actionId,
                     outcome:rejected('Another scope action is in progress; your draft is preserved.')});
                 await this.postStatus();
             }
@@ -142,7 +143,7 @@ export class WatchExcludePanel {
         if (message.command === 'saveAndApply') {
             const revision = message.draftRevision;
             if (this.actionInProgress || typeof revision !== 'number' || revision < this.draftRevision || !message.baseVersion) {
-                void this.panel.webview.postMessage({command:'scopeOperation',actionId:message.actionId,
+                void this.postDisplayMessage({command:'scopeOperation',actionId:message.actionId,
                     outcome:rejected('The editor draft or another scope operation changed. Your draft is preserved.')});
                 await this.postStatus();
                 return;
@@ -194,7 +195,7 @@ export class WatchExcludePanel {
                 outcome={status:'conflict',reason:'Saved settings changed after this editor loaded. Review the current settings; your draft is preserved.'};
                 this.showOutcome(outcome,reportToken);
             }else{outcome=await this.applyInteractively(message.actionId);}
-            void this.panel.webview.postMessage({command:'scopeOperation',actionId:message.actionId,
+            void this.postDisplayMessage({command:'scopeOperation',actionId:message.actionId,
                 draftRevision:message.draftRevision,acceptDraft:false,outcome});
             await this.postStatus();
             return;
@@ -205,10 +206,10 @@ export class WatchExcludePanel {
             try {
                 const outcome = await this.scopeController.migrateLegacyWatchRules();
                 if (outcome.status === 'migrated') {
-                    void vscode.window.showInformationMessage('Code Diff Tracker: Legacy Global watch rules migrated into this workspace request.');
+                    void vscode.window.showInformationMessage(webviewText('Code Diff Tracker: Legacy Global watch rules migrated into this workspace request.'));
                 } else {
                     void vscode.window.showWarningMessage(
-                        `Code Diff Tracker: Legacy rule migration needs attention. ${outcome.reason ?? ''}${outcome.manual?.length ? ' ' + outcome.manual.join(', ') : ''}`
+                        webviewText('Code Diff Tracker: Legacy rule migration needs attention. {0}{1}', webviewReason(outcome.reason) ?? '', outcome.manual?.length ? ' ' + outcome.manual.join(', ') : '')
                     );
                 }
             } finally {this.actionInProgress=false;this.activeActionId=undefined;}
@@ -229,17 +230,17 @@ export class WatchExcludePanel {
             try {
                 const request = {mode:message.mode,includes:message.includes,excludes:message.excludes} as MonitoringScopeRequest;
                 const answer = await vscode.window.showWarningMessage(
-                    'Save this editor target and mark the legacy monitoring migration as reviewed?',
+                    webviewText('Save this editor target and mark the legacy monitoring migration as reviewed?'),
                     {
                         modal: true,
-                        detail: 'The exact editor target is validated and saved first, then migration evidence is bound to that Scope Revision. The committed legacy policy remains effective until Apply succeeds.'
+                        detail: webviewText('The exact editor target is validated and saved first, then migration evidence is bound to that Scope Revision. The committed legacy policy remains effective until Apply succeeds.')
                     },
-                    'Save and Mark Migration Complete'
+                    webviewText('Save and Mark Migration Complete')
                 );
-                if (answer === 'Save and Mark Migration Complete' &&
+                if (answer === webviewText('Save and Mark Migration Complete') &&
                     (!current() || expectedRequestVersion!==this.scopeController.getRequestVersion())) {
                     outcome=rejected('The migration draft or Workspace settings changed during confirmation; newer settings and your draft are preserved.');
-                } else if (answer === 'Save and Mark Migration Complete') {
+                } else if (answer === webviewText('Save and Mark Migration Complete')) {
                     const result = await this.scopeController.completeLegacyMigrationUsingCurrentScope(request,expectedRequestVersion,current);
                     outcome=result.status==='completed'
                         ? {status:'saved',settingsStatus:'saved',scopeCommitted:false,coverageStatus:'notRun',reason:'Migration target saved and reviewed. The effective legacy scope remains unchanged until Apply succeeds.'}
@@ -260,11 +261,11 @@ export class WatchExcludePanel {
             let outcome: MonitoringScopeApplyOutcome = {status:'cancelled'};
             try {
                 const answer = await vscode.window.showWarningMessage(
-                    'Restore Workspace Settings to the currently effective DiffTracker monitoring scope?',
+                    webviewText('Restore Workspace Settings to the currently effective DiffTracker monitoring scope?'),
                     { modal: true },
-                    'Restore Effective Scope'
+                    webviewText('Restore Effective Scope')
                 );
-                if (answer === 'Restore Effective Scope') {
+                if (answer === webviewText('Restore Effective Scope')) {
                     outcome = await this.scopeController.restoreEffectiveScopeConfiguration({expectedRequestVersion,expectedScopeRevision});
                 }
             } catch(error) {outcome={status:'failed',reason:`Restore did not complete: ${String(error)}`};}
@@ -279,9 +280,9 @@ export class WatchExcludePanel {
             let outcome: MonitoringScopeApplyOutcome={status:'cancelled'};
             let acceptDraft=false;
             try {
-                const answer=!this.draftDirty || await vscode.window.showWarningMessage('Discard the unsaved monitoring-scope draft?',
-                    {modal:true,detail:'Only the editor draft will be replaced by current Workspace Settings. No settings, review or workspace files will be modified.'},
-                    'Discard Draft and Reload')==='Discard Draft and Reload';
+                const answer=!this.draftDirty || await vscode.window.showWarningMessage(webviewText('Discard the unsaved monitoring-scope draft?'),
+                    {modal:true,detail:webviewText('Only the editor draft will be replaced by current Workspace Settings. No settings, review or workspace files will be modified.')},
+                    webviewText('Discard Draft and Reload'))===webviewText('Discard Draft and Reload');
                 if(answer && this.draftRevision===revision && !this.disposed){
                     acceptDraft=true;
                     outcome={status:'restored',settingsStatus:'unchanged',scopeCommitted:false,coverageStatus:'notRun',
@@ -298,10 +299,10 @@ export class WatchExcludePanel {
             this.actionInProgress=true;this.activeActionId=message.actionId;
             let outcome: MonitoringScopeApplyOutcome={status:'cancelled'};
             try {
-                const answer=await vscode.window.showWarningMessage('Keep this draft and use the current settings as its reviewed base?',
-                    {modal:true,detail:`Current Workspace monitoring request:\n${JSON.stringify(this.scopeController.getRequestedRawScope(),null,2)}\n\nYour editor text will be preserved. No settings or review will change. Save and Apply will validate this draft against this exact version before applying it.`},
-                    'Keep Draft and Use Current Base');
-                if(answer==='Keep Draft and Use Current Base'){
+                const answer=await vscode.window.showWarningMessage(webviewText('Keep this draft and use the current settings as its reviewed base?'),
+                    {modal:true,detail:webviewText('Current Workspace monitoring request:\n{0}\n\nYour editor text will be preserved. No settings or review will change. Save and Apply will validate this draft against this exact version before applying it.', JSON.stringify(this.scopeController.getRequestedRawScope(),null,2))},
+                    webviewText('Keep Draft and Use Current Base'));
+                if(answer===webviewText('Keep Draft and Use Current Base')){
                     if(!this.disposed && this.draftRevision===revision && this.scopeController.getRequestVersion()===version){
                         void this.panel.webview.postMessage({command:'draftBaseAccepted',actionId:message.actionId,draftRevision:revision,baseVersion:version});
                         outcome={status:'restored',settingsStatus:'unchanged',scopeCommitted:false,coverageStatus:'notRun',
@@ -324,7 +325,7 @@ export class WatchExcludePanel {
 
         if (message.command === 'testPath') {
             const result = this.diffTracker.testIgnorePath(message.testPath);
-            void this.panel.webview.postMessage({ command: 'testResult', ...result });
+            void this.postDisplayMessage({ command: 'testResult', ...result });
         }
     }
 
@@ -409,28 +410,28 @@ export class WatchExcludePanel {
         if (this.disposed) { return; }
         if (acceptDraft && this.draftRevision === message.draftRevision) {this.draftDirty=false;}
         this.showOutcome(outcome);
-        void this.panel.webview.postMessage({command:'scopeOperation',actionId:message.actionId,
+        void this.postDisplayMessage({command:'scopeOperation',actionId:message.actionId,
             draftRevision:message.draftRevision,acceptDraft,outcome});
         await this.postStatus();
     }
 
     private async confirmScopeProposal(proposal: MonitoringScopeConfirmation): Promise<boolean> {
         const detail = [
-            ...(proposal.expansionReasons.length ? ['Expanded file access:',...proposal.expansionReasons] : []),
-            ...(proposal.affectedReviewPaths.length ? [`Discard ${proposal.affectedReviewPaths.length} pending review item(s):`,
+            ...(proposal.expansionReasons.length ? [webviewText('Expanded file access:'),...proposal.expansionReasons.map(reason => webviewReason(reason))] : []),
+            ...(proposal.affectedReviewPaths.length ? [webviewText('Discard {0} pending review item(s):', proposal.affectedReviewPaths.length),
                 ...proposal.affectedReviewPaths.slice(0,20)] : []),
-            'Workspace files will not be modified. Other reviews and original baselines are preserved.'
+            webviewText('Workspace files will not be modified. Other reviews and original baselines are preserved.')
         ].join('\n');
-        const answer = await vscode.window.showWarningMessage('Save and apply this monitoring scope?',
-            {modal:true,detail},'Confirm and Apply');
-        return answer === 'Confirm and Apply';
+        const answer = await vscode.window.showWarningMessage(webviewText('Save and apply this monitoring scope?'),
+            {modal:true,detail},webviewText('Confirm and Apply'));
+        return answer === webviewText('Confirm and Apply');
     }
 
     private showOutcome(outcome: MonitoringScopeApplyOutcome,reportToken?:ScopeOperationReportToken): void {
         if(reportToken){this.scopeController.recordUnchangedOperationOutcome(outcome,reportToken);}
         if (outcome.status === 'cancelled') { return; }
-        const text = `Code Diff Tracker: ${outcome.reason ?? (outcome.status === 'applied'
-            ? 'Monitoring scope applied and observation coverage verified.' : outcome.status)}`;
+        const text = `Code Diff Tracker: ${webviewReason(outcome.reason ?? (outcome.status === 'applied'
+            ? 'Monitoring scope applied and observation coverage verified.' : outcome.status))}`;
         if (outcome.status === 'applied' || outcome.status === 'restored' || outcome.status === 'saved') { void vscode.window.showInformationMessage(text); }
         else { void vscode.window.showWarningMessage(text); }
     }
@@ -458,7 +459,7 @@ export class WatchExcludePanel {
 
     private async postStatus(): Promise<void> {
         const status = this.scopeController.getStatus();
-        void this.panel.webview.postMessage({
+        void this.postDisplayMessage({
             command: 'scopeStatus',
             requestVersion: this.scopeController.getRequestVersion(),
             operationOutcome: status.operationOutcome,
@@ -487,16 +488,21 @@ export class WatchExcludePanel {
         });
     }
 
+    private postDisplayMessage(message: Record<string, unknown>): Thenable<boolean> {
+        return this.panel.webview.postMessage(webviewDiagnostics(message));
+    }
+
     private getHtmlContent(): string {
         const webview = this.panel.webview;
         const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'webview', 'watchExcludePanel.js'));
         return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${webviewLanguage()}">
 <head>
 <meta charset="UTF-8">
+<meta id="difftracker-webview-l10n" content="${webviewMeta()}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src ${webview.cspSource};">
-<title>Manage Monitoring Scope</title>
+<title>${webviewText('Manage Monitoring Scope')}</title>
 <style>
 body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);background:var(--vscode-editor-background);margin:0;padding:16px}
 h1,h2{font-size:14px;margin:0 0 8px} h2{margin-top:18px}
@@ -520,54 +526,54 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--vscode-textCodeB
 </style>
 </head>
 <body>
-<h1>Manage Monitoring Scope</h1>
-<p>Save and Apply validates this draft, confirms expanded access and review discards together, and verifies the resulting observation state. Workspace files are not modified.</p>
-<label for="mode">Requested mode</label>
-<select id="mode"><option value="rules">Rules</option><option value="wholeWorkspace">Whole Workspace</option></select>
-<label for="includes">Explicit includes (JSON array)</label>
+<h1>${webviewText('Manage Monitoring Scope')}</h1>
+<p>${webviewText('Save and Apply validates this draft, confirms expanded access and review discards together, and verifies the resulting observation state. Workspace files are not modified.')}</p>
+<label for="mode">${webviewText('Requested mode')}</label>
+<select id="mode"><option value="rules">${webviewText('Rules')}</option><option value="wholeWorkspace">${webviewText('Whole Workspace')}</option></select>
+<label for="includes">${webviewText('Explicit includes (JSON array)')}</label>
 <textarea id="includes" spellcheck="false"></textarea>
 <fieldset>
-<legend>Exclude by extension</legend>
-<p class="hint">Checked extensions are excluded across all workspace roots. These draft controls use the same rules as Explicit excludes: a matching folder name also excludes its contents. Apply the draft to change recording.</p>
+<legend>${webviewText('Exclude by extension')}</legend>
+<p class="hint">${webviewText('Checked extensions are excluded across all workspace roots. These draft controls use the same rules as Explicit excludes: a matching folder name also excludes its contents. Apply the draft to change recording.')}</p>
 <div class="suffix-presets">
 <label><input id="suffix-md" type="checkbox" disabled> .md</label>
 <label><input id="suffix-txt" type="checkbox" disabled> .txt</label>
 <label><input id="suffix-json" type="checkbox" disabled> .json</label>
 <label><input id="suffix-log" type="checkbox" disabled> .log</label>
 </div>
-<label for="suffix-input">Custom extension</label>
-<div class="suffix-entry"><input id="suffix-input" placeholder="e.g. .csv or .tar.gz" maxlength="65" disabled aria-describedby="suffix-status"><button id="suffix-add" class="secondary" disabled>Add</button></div>
-<label for="suffix-custom">Custom extensions in this draft</label>
-<div class="suffix-entry"><select id="suffix-custom" disabled></select><button id="suffix-remove" class="secondary" disabled>Remove</button></div>
+<label for="suffix-input">${webviewText('Custom extension')}</label>
+<div class="suffix-entry"><input id="suffix-input" placeholder="${webviewText('e.g. .csv or .tar.gz')}" maxlength="65" disabled aria-describedby="suffix-status"><button id="suffix-add" class="secondary" disabled>${webviewText('Add')}</button></div>
+<label for="suffix-custom">${webviewText('Custom extensions in this draft')}</label>
+<div class="suffix-entry"><select id="suffix-custom" disabled></select><button id="suffix-remove" class="secondary" disabled>${webviewText('Remove')}</button></div>
 <p id="suffix-status" role="status"></p>
 </fieldset>
-<label for="excludes">Explicit excludes (JSON array)</label>
+<label for="excludes">${webviewText('Explicit excludes (JSON array)')}</label>
 <textarea id="excludes" spellcheck="false"></textarea>
 <div class="actions">
-<button id="save-apply">Save and Apply</button>
-<button id="save" class="secondary">Save Request Only</button>
-<button id="apply" class="secondary">Apply Saved Request</button>
-<button id="reload" class="secondary">Reload</button>
-<button id="discard-draft" class="secondary">Discard Draft and Reload</button>
-<button id="review-conflict" class="secondary">Review Settings Conflict</button>
+<button id="save-apply">${webviewText('Save and Apply')}</button>
+<button id="save" class="secondary">${webviewText('Save Request Only')}</button>
+<button id="apply" class="secondary">${webviewText('Apply Saved Request')}</button>
+<button id="reload" class="secondary">${webviewText('Reload')}</button>
+<button id="discard-draft" class="secondary">${webviewText('Discard Draft and Reload')}</button>
+<button id="review-conflict" class="secondary">${webviewText('Review Settings Conflict')}</button>
 </div>
 <p id="draft-state" role="status"></p>
 <div class="actions">
-<button id="migrate" class="secondary">Migrate Legacy Watch Rules</button>
-<button id="complete-migration" class="secondary">Mark Manual Migration Complete</button>
-<button id="restore" class="secondary">Restore Effective Configuration</button>
-<button id="dismiss" class="secondary">Dismiss Consent Prompt</button>
+<button id="migrate" class="secondary">${webviewText('Migrate Legacy Watch Rules')}</button>
+<button id="complete-migration" class="secondary">${webviewText('Mark Manual Migration Complete')}</button>
+<button id="restore" class="secondary">${webviewText('Restore Effective Configuration')}</button>
+<button id="dismiss" class="secondary">${webviewText('Dismiss Consent Prompt')}</button>
 </div>
-<h2>Status</h2>
+<h2>${webviewText('Status')}</h2>
 <p id="lifecycle-status" role="status"></p>
 <p id="migration-status"></p>
 <div class="actions">
-<button id="retry-recovery" class="secondary">Retry Saved Review Recovery</button>
-<button id="discard-recovery" class="secondary">Discard Saved Session…</button>
+<button id="retry-recovery" class="secondary">${webviewText('Retry Saved Review Recovery')}</button>
+<button id="discard-recovery" class="secondary">${webviewText('Discard Saved Session…')}</button>
 </div>
-<pre id="status">Loading…</pre>
-<h2>Test effective path</h2>
-<div class="test"><input id="test-path" placeholder="e.g. src/app.ts"><button id="test-btn" class="secondary">Test</button><span id="test-result"></span></div>
+<pre id="status">${webviewText('Loading…')}</pre>
+<h2>${webviewText('Test effective path')}</h2>
+<div class="test"><input id="test-path" placeholder="${webviewText('e.g. src/app.ts')}"><button id="test-btn" class="secondary">${webviewText('Test')}</button><span id="test-result"></span></div>
 <script src="${scriptUri}"></script>
 </body>
 </html>`;

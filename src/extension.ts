@@ -1,3 +1,4 @@
+import { localizeReason, t, tr } from './l10n';
 import * as fs from 'fs';
 import { ReviewComments } from './reviewComments';
 import { withReviewNavigation } from './reviewNavigation';
@@ -136,7 +137,7 @@ export async function activate(context: vscode.ExtensionContext) {
         if (count > 0) {
             changesTreeView.badge = {
                 value: count,
-                tooltip: `${count} changed file(s)`
+                tooltip: tr`${count} changed file(s)`
             };
         } else {
             changesTreeView.badge = undefined;
@@ -148,21 +149,21 @@ export async function activate(context: vscode.ExtensionContext) {
     const reviewSavedSessionRecovery = async (stillCurrent: () => boolean): Promise<void> => {
         const lifecycle = diffTracker.getMonitoringLifecycleStatus();
         const choice = await vscode.window.showErrorMessage(
-            lifecycle.blocker?.reason ?? 'The saved review session needs recovery. Monitoring preferences and before-images remain preserved.',
+            lifecycle.blocker?.reason ?? t('The saved review session needs recovery. Monitoring preferences and before-images remain preserved.'),
             ...(lifecycle.recoveryRequiresReload
-                ? ['Open Monitoring Scope','Discard Saved Session…']
-                : ['Retry Saved Review Recovery','Open Monitoring Scope','Discard Saved Session…'])
+                ? [t('Open Monitoring Scope'),t('Discard Saved Session…')]
+                : [t('Retry Saved Review Recovery'),t('Open Monitoring Scope'),t('Discard Saved Session…')])
         );
         if (!stillCurrent()) { return; }
-        if (choice === 'Retry Saved Review Recovery') { await vscode.commands.executeCommand('diffTracker.retrySavedSessionRecovery'); }
-        else if (choice === 'Open Monitoring Scope') { await vscode.commands.executeCommand('diffTracker.manageMonitoringScope'); }
-        else if (choice === 'Discard Saved Session…') { await vscode.commands.executeCommand('diffTracker.discardSavedSessionRecovery'); }
+        if (choice === t('Retry Saved Review Recovery')) { await vscode.commands.executeCommand('diffTracker.retrySavedSessionRecovery'); }
+        else if (choice === t('Open Monitoring Scope')) { await vscode.commands.executeCommand('diffTracker.manageMonitoringScope'); }
+        else if (choice === t('Discard Saved Session…')) { await vscode.commands.executeCommand('diffTracker.discardSavedSessionRecovery'); }
     };
 
     const startRecordingFlow = async (): Promise<boolean> => {
         const initialLifecycle = diffTracker.getMonitoringLifecycleStatus();
         if (initialLifecycle.disposed || initialLifecycle.recoveryRetryActive) {
-            void vscode.window.showWarningMessage(initialLifecycle.blocker?.reason ?? 'Saved review recovery is in progress.');
+            void vscode.window.showWarningMessage(localizeReason(initialLifecycle.blocker?.reason) ?? t('Saved review recovery is in progress.'));
             return false;
         }
         if (diffTracker.getIsRecording() && !initialLifecycle.recoveryBlocked) { return true; }
@@ -175,7 +176,7 @@ export async function activate(context: vscode.ExtensionContext) {
         if (request !== recordingRequest) { return false; }
         const lifecycle = diffTracker.getMonitoringLifecycleStatus();
         if (lifecycle.blocker && !['recovery-blocked','recovery-reload-required'].includes(lifecycle.blocker.code)) {
-            void vscode.window.showWarningMessage(lifecycle.blocker.reason);
+            void vscode.window.showWarningMessage(localizeReason(lifecycle.blocker.reason));
             return false;
         }
         // Recovery diagnostics must remain reachable even when a saved
@@ -187,13 +188,13 @@ export async function activate(context: vscode.ExtensionContext) {
         const scopeStatus = monitoringScopeController.getStatus();
         if (!scopeStatus.requested.ok) {
             void vscode.window.showWarningMessage(
-                'Code Diff Tracker: The requested monitoring scope is invalid. Recording remains paused until the Workspace settings are corrected or the effective scope configuration is restored.'
+                t('Code Diff Tracker: The requested monitoring scope is invalid. Recording remains paused until the Workspace settings are corrected or the effective scope configuration is restored.')
             );
             return false;
         }
         if (scopeStatus.expansionReasons.length > 0 && !scopeStatus.consented) {
             void vscode.window.showWarningMessage(
-                'Code Diff Tracker: The requested monitoring scope expands local access and is not authorized on this host. Apply it from Manage Monitoring Scope before starting recording.'
+                t('Code Diff Tracker: The requested monitoring scope expands local access and is not authorized on this host. Apply it from Manage Monitoring Scope before starting recording.')
             );
             return false;
         }
@@ -206,23 +207,23 @@ export async function activate(context: vscode.ExtensionContext) {
         const explicitPendingScope = scopeStatus.workspaceRequestPresent && !requestedMatchesEffective;
         if (configuredScopeMismatch || explicitPendingScope) {
             void vscode.window.showWarningMessage(
-                'Code Diff Tracker: The requested monitoring scope differs from the effective scope. Apply the request (or restore the effective configuration) before rebuilding the recording baseline.'
+                t('Code Diff Tracker: The requested monitoring scope differs from the effective scope. Apply the request (or restore the effective configuration) before rebuilding the recording baseline.')
             );
             return false;
         }
         if (!diffTracker.getIsRecording() && diffTracker.getBaselineState() === 'building') {
             const answer = await vscode.window.showWarningMessage(
-                'Code Diff Tracker recovered an incomplete or different-workspace baseline. Starting will discard that review and build a new baseline.',
+                t('Code Diff Tracker recovered an incomplete or different-workspace baseline. Starting will discard that review and build a new baseline.'),
                 { modal: true },
-                'Rebuild Baseline'
+                t('Rebuild Baseline')
             );
-            if (request !== recordingRequest || answer !== 'Rebuild Baseline') { return false; }
+            if (request !== recordingRequest || answer !== t('Rebuild Baseline')) { return false; }
         } else if (diffTracker.getTrackedChanges().length > 0) {
             const answer = await vscode.window.showWarningMessage(
-                'Starting a new recording replaces the stopped review with a new baseline. Keep or revert pending changes first if you need this review.',
-                { modal: true }, 'Replace Review and Start'
+                t('Starting a new recording replaces the stopped review with a new baseline. Keep or revert pending changes first if you need this review.'),
+                { modal: true }, t('Replace Review and Start')
             );
-            if (request !== recordingRequest || answer !== 'Replace Review and Start') { return false; }
+            if (request !== recordingRequest || answer !== t('Replace Review and Start')) { return false; }
         }
 
         // A recovery/rebuild confirmation can remain open while Workspace
@@ -239,7 +240,7 @@ export async function activate(context: vscode.ExtensionContext) {
             (!latestRequestedMatchesEffective &&
                 (latestScopeStatus.effective.kind === 'configured' || latestScopeStatus.workspaceRequestPresent))) {
             void vscode.window.showWarningMessage(
-                'Code Diff Tracker: Monitoring scope changed while recording confirmation was open. Review and apply the current scope before starting.'
+                t('Code Diff Tracker: Monitoring scope changed while recording confirmation was open. Review and apply the current scope before starting.')
             );
             return false;
         }
@@ -307,7 +308,7 @@ export async function activate(context: vscode.ExtensionContext) {
         refreshReview();
         if (result.status !== 'success') {
             void vscode.window.showWarningMessage(
-                `${displayFileName(result.filePath)}: ${result.reason ?? result.status}`
+                `${displayFileName(result.filePath)}: ${localizeReason(result.reason ?? result.status)}`
             );
         }
         return result;
@@ -317,11 +318,11 @@ export async function activate(context: vscode.ExtensionContext) {
 
     const reportBatch = (verb: string, result: BatchActionResult): BatchActionResult => {
         refreshReview();
-        const summary = `${verb} ${result.succeeded} file(s); ${result.failed} not completed.`;
+        const summary = tr`${t(verb)} ${result.succeeded} file(s); ${result.failed} not completed.`;
         const failures = result.results.filter(item => item.status !== 'success');
         if (failures.length > 0) {
             void vscode.window.showWarningMessage(`${summary} ${failures.map(item =>
-                `${displayFileName(item.filePath)}: ${item.reason ?? item.status}`
+                `${displayFileName(item.filePath)}: ${localizeReason(item.reason ?? item.status)}`
             ).join('; ')}`);
         } else {
             void vscode.window.showInformationMessage(summary);
@@ -332,16 +333,16 @@ export async function activate(context: vscode.ExtensionContext) {
     const reportMixedBatch = (verb: string, result: MixedBatchActionResult): MixedBatchActionResult => {
         refreshReview();
         const parts = [
-            result.accepted ? `${result.accepted} accepted` : '',
-            result.acknowledged ? `${result.acknowledged} acknowledged` : '',
-            result.reverted ? `${result.reverted} reverted` : '',
-            result.needsConfirmation ? `${result.needsConfirmation} need confirmation` : '',
-            result.needsAttention ? `${result.needsAttention} need attention` : '',
-            result.failures ? `${result.failures} failed` : '',
-            result.conflicts ? `${result.conflicts} conflict` : '',
-            result.cancelled ? `${result.cancelled} cancelled` : ''
+            result.accepted ? tr`${result.accepted} accepted` : '',
+            result.acknowledged ? tr`${result.acknowledged} acknowledged` : '',
+            result.reverted ? tr`${result.reverted} reverted` : '',
+            result.needsConfirmation ? tr`${result.needsConfirmation} need confirmation` : '',
+            result.needsAttention ? tr`${result.needsAttention} need attention` : '',
+            result.failures ? tr`${result.failures} failed` : '',
+            result.conflicts ? tr`${result.conflicts} conflict` : '',
+            result.cancelled ? tr`${result.cancelled} cancelled` : ''
         ].filter(Boolean).join(' · ');
-        const message = `Code Diff Tracker: ${verb}: ${parts || 'no pending items'}.`;
+        const message = tr`Code Diff Tracker: ${t(verb)}: ${parts || t('no pending items')}.`;
         if (result.failures || result.conflicts || result.needsAttention || result.needsConfirmation) {
             void vscode.window.showWarningMessage(message);
         } else {
@@ -374,7 +375,7 @@ export async function activate(context: vscode.ExtensionContext) {
         gitPromptWriteQueue = gitPromptWriteQueue.catch(() => undefined)
             .then(() => context.workspaceState.update(gitPromptStateKey, snapshot));
         pendingGitPromptWrites = gitPromptWriteQueue;
-        void gitPromptWriteQueue.catch(error => console.warn('Code Diff Tracker: Cannot save Git pause notification state', error));
+        void gitPromptWriteQueue.catch(error => console.warn(t('Code Diff Tracker: Cannot save Git pause notification state'), error));
     };
     const resetGitPromptOnBaselineChanged = (event: TrackChangesEvent): void => {
         if (event.baselineChanged && gitPromptShown.size > 0 &&
@@ -389,26 +390,26 @@ export async function activate(context: vscode.ExtensionContext) {
         confirmed = false
     ): Promise<boolean> => {
         if (!diffTracker.getIsRecording()) {
-            void vscode.window.showWarningMessage('Code Diff Tracker: Start recording before rebuilding a baseline. The stopped review is preserved.');
+            void vscode.window.showWarningMessage(t('Code Diff Tracker: Start recording before rebuilding a baseline. The stopped review is preserved.'));
             return false;
         }
         const request = recordingRequest;
         const snapshot = contextSnapshot ?? gitContextMonitor?.getSnapshot(repoRoot);
         if (!snapshot) {
-            void vscode.window.showWarningMessage('Code Diff Tracker: The Git repository is unavailable; its preserved review remains paused.');
+            void vscode.window.showWarningMessage(t('Code Diff Tracker: The Git repository is unavailable; its preserved review remains paused.'));
             return false;
         }
         if (snapshot.inProgress) {
-            void vscode.window.showWarningMessage('Code Diff Tracker: Finish or abort the Git merge/rebase before rebuilding this repository baseline.');
+            void vscode.window.showWarningMessage(t('Code Diff Tracker: Finish or abort the Git merge/rebase before rebuilding this repository baseline.'));
             return false;
         }
         if (!confirmed) {
             const answer = await vscode.window.showWarningMessage(
-                'Archive the current review and rebuild only this repository from disk? Pause automation and save or close dirty editors first.',
+                t('Archive the current review and rebuild only this repository from disk? Pause automation and save or close dirty editors first.'),
                 { modal: true, detail: repoRoot },
-                'Archive and Rebuild'
+                t('Archive and Rebuild')
             );
-            if (answer !== 'Archive and Rebuild') { return false; }
+            if (answer !== t('Archive and Rebuild')) { return false; }
         }
         if (request !== recordingRequest || !diffTracker.getIsRecording()) { return false; }
         const currentSnapshot = gitContextMonitor?.getSnapshot(repoRoot);
@@ -417,10 +418,10 @@ export async function activate(context: vscode.ExtensionContext) {
         if (rebuilt) {
             if (gitPromptShown.delete(repoRoot)) { persistGitPromptShown(); }
             refreshReview();
-            void vscode.window.showInformationMessage('Code Diff Tracker: The repository review was archived and its baseline rebuilt.');
+            void vscode.window.showInformationMessage(t('Code Diff Tracker: The repository review was archived and its baseline rebuilt.'));
         } else {
             void vscode.window.showWarningMessage(
-                'Code Diff Tracker did not rebuild the repository. Its review remains paused; save dirty editors, wait for Git to become stable, and try again.'
+                t('Code Diff Tracker did not rebuild the repository. Its review remains paused; save dirty editors, wait for Git to become stable, and try again.')
             );
         }
         return rebuilt;
@@ -455,16 +456,16 @@ export async function activate(context: vscode.ExtensionContext) {
             // Git events can precede the text-review scan. Explain the policy
             // without treating an empty eligible-token count as a blanket block.
             const displayedReason = branchChanged
-                ? reason.replace(/; review actions for this repository are paused$/, '') + '; Revert and other workspace-writing actions remain blocked'
-                : reason;
+                ? localizeReason(reason.replace(/; review actions for this repository are paused$/, '')) + t('; Revert and other workspace-writing actions remain blocked')
+                : localizeReason(reason);
             const answer = await vscode.window.showWarningMessage(
-                `Code Diff Tracker: ${displayedReason}`,
+                tr`Code Diff Tracker: ${displayedReason}`,
                 { modal: true, detail: branchChanged
-                    ? 'The existing review is preserved. Verified text Keep / Accept can remain available on a stable named branch without changing workspace files. Unsafe or unverified Git contexts stay blocked. Revert remains blocked until the Git context is restored or the baseline rebuilt.'
-                    : 'The existing review is preserved. Closing this message keeps it paused. Keep / Accept and Revert remain blocked for unsafe Git contexts.' },
-                'Archive and Rebuild'
+                    ? t('The existing review is preserved. Verified text Keep / Accept can remain available on a stable named branch without changing workspace files. Unsafe or unverified Git contexts stay blocked. Revert remains blocked until the Git context is restored or the baseline rebuilt.')
+                    : t('The existing review is preserved. Closing this message keeps it paused. Keep / Accept and Revert remain blocked for unsafe Git contexts.') },
+                t('Archive and Rebuild')
             );
-            if (answer === 'Archive and Rebuild' && request === recordingRequest && diffTracker.getIsRecording() &&
+            if (answer === t('Archive and Rebuild') && request === recordingRequest && diffTracker.getIsRecording() &&
                 vscode.workspace.getConfiguration('diffTracker').get<boolean>('promptOnGitBranchChange', false)) {
                 await rebuildGitBaseline(repoRoot, event.kind === 'changed' ? event.context : undefined, true);
                 if (!diffTracker.getPausedGitRepositories().some(item => item.repoRoot === repoRoot) &&
@@ -492,7 +493,7 @@ export async function activate(context: vscode.ExtensionContext) {
             savedSessionRecoveryAction = true;
             try {
                 if (monitoringScopeController.hasActiveScopeAction()) {
-                    void vscode.window.showWarningMessage('A scope action or settings write is pending. Wait before retrying saved review recovery.');
+                    void vscode.window.showWarningMessage(t('A scope action or settings write is pending. Wait before retrying saved review recovery.'));
                     return {status:'conflict',reason:'A monitoring scope action is pending.'};
                 }
                 if (gitContextMonitor && !await gitContextMonitor.whenReady()) {
@@ -505,8 +506,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 monitoringScopeController.reconcileRequestedScope();
                 refreshReview();
                 if (outcome.status === 'restored' || outcome.status === 'recovered' || outcome.status === 'incomplete') {
-                    void vscode.window.showInformationMessage(`Code Diff Tracker: ${outcome.reason}`);
-                } else { void vscode.window.showWarningMessage(`Code Diff Tracker: ${outcome.reason ?? outcome.status}`); }
+                    void vscode.window.showInformationMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason)}`);
+                } else { void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason ?? outcome.status)}`); }
                 return outcome;
             } finally { savedSessionRecoveryAction = false; }
         }),
@@ -516,34 +517,34 @@ export async function activate(context: vscode.ExtensionContext) {
             try {
                 const lifecycle = diffTracker.getMonitoringLifecycleStatus();
                 if (lifecycle.recording) {
-                    void vscode.window.showWarningMessage('Stop recording before discarding saved recovery files. The loaded review remains preserved.');
+                    void vscode.window.showWarningMessage(t('Stop recording before discarding saved recovery files. The loaded review remains preserved.'));
                     return false;
                 }
                 if (!lifecycle.recoveryBlocked || lifecycle.disposed || lifecycle.baselineTransactionActive || lifecycle.recoveryRetryActive ||
                     monitoringScopeController.hasActiveScopeAction()) {
-                    void vscode.window.showWarningMessage(lifecycle.blocker?.reason ?? 'Saved session discard is unavailable while another action is active.');
+                    void vscode.window.showWarningMessage(localizeReason(lifecycle.blocker?.reason) ?? t('Saved session discard is unavailable while another action is active.'));
                     return false;
                 }
                 const requestVersion = monitoringScopeController.getRequestVersion();
                 const answer = await vscode.window.showWarningMessage(
-                    'Permanently discard the saved review recovery files?',
-                    {modal:true,detail:'This deletes stored session baselines, pending review and Undo recovery files, including interrupted baseline/archived-review recovery records. Copy extension storage first if you may need it. Workspace files and monitoring preferences are not changed. Any loaded review is not replaced; rebuilding a baseline is a separate action.'},
-                    'Discard Saved Session'
+                    t('Permanently discard the saved review recovery files?'),
+                    {modal:true,detail:t('This deletes stored session baselines, pending review and Undo recovery files, including interrupted baseline/archived-review recovery records. Copy extension storage first if you may need it. Workspace files and monitoring preferences are not changed. Any loaded review is not replaced; rebuilding a baseline is a separate action.')},
+                    t('Discard Saved Session')
                 );
                 const latest = diffTracker.getMonitoringLifecycleStatus();
-                if (answer !== 'Discard Saved Session') { return false; }
+                if (answer !== t('Discard Saved Session')) { return false; }
                 if (!latest.recoveryBlocked || latest.sessionEpoch !== lifecycle.sessionEpoch || latest.persistenceIssue !== lifecycle.persistenceIssue ||
                     latest.disposed || latest.recording || latest.baselineTransactionActive || latest.recoveryRetryActive ||
                     monitoringScopeController.hasActiveScopeAction() || monitoringScopeController.getRequestVersion() !== requestVersion) {
-                    void vscode.window.showWarningMessage('Recovery state or monitoring settings changed during confirmation. Saved review and newer settings are preserved; review the current status again.');
+                    void vscode.window.showWarningMessage(t('Recovery state or monitoring settings changed during confirmation. Saved review and newer settings are preserved; review the current status again.'));
                     return false;
                 }
                 const discarded = await diffTracker.discardRecoveryState();
                 if (discarded) {
                     monitoringScopeController.reconcileRequestedScope();
                     refreshReview();
-                    void vscode.window.showInformationMessage('Saved recovery files were discarded. Recording remains stopped. Review and apply the current monitoring request before starting a new baseline.');
-                } else { void vscode.window.showWarningMessage('Saved recovery files could not be discarded completely. Preserve extension storage and inspect Monitoring Scope Status.'); }
+                    void vscode.window.showInformationMessage(t('Saved recovery files were discarded. Recording remains stopped. Review and apply the current monitoring request before starting a new baseline.'));
+                } else { void vscode.window.showWarningMessage(t('Saved recovery files could not be discarded completely. Preserve extension storage and inspect Monitoring Scope Status.')); }
                 return discarded;
             } finally { savedSessionRecoveryAction = false; }
         })
@@ -694,7 +695,7 @@ export async function activate(context: vscode.ExtensionContext) {
             await vscode.commands.executeCommand('vscode.diff',
                 originalUri,
                 currentUri,
-                `Original  ↔  Live File: ${fileName}`
+                tr`Original  ↔  Live File: ${fileName}`
             );
         })
     );
@@ -716,7 +717,7 @@ export async function activate(context: vscode.ExtensionContext) {
             if (vscode.window.activeTextEditor) {
                 decorationManager.updateDecorations(vscode.window.activeTextEditor);
             }
-            vscode.window.showInformationMessage('Diff highlighting applied to editor');
+            vscode.window.showInformationMessage(t('Diff highlighting applied to editor'));
         })
     );
 
@@ -726,12 +727,12 @@ export async function activate(context: vscode.ExtensionContext) {
             if (reviewTokens) {
                 if (reviewTokens.length === 0) { return { results: [], succeeded: 0, failed: 0 } satisfies BatchActionResult; }
                 const answer = await vscode.window.showWarningMessage(
-                    `Revert ${reviewTokens.length} text-reviewable file(s) to their original state?`,
-                    { modal: true, detail: 'Read-only and unknown reviews are not part of this explicit text-only request.' },
-                    'Revert Text Changes',
-                    'Cancel'
+                    tr`Revert ${reviewTokens.length} text-reviewable file(s) to their original state?`,
+                    { modal: true, detail: t('Read-only and unknown reviews are not part of this explicit text-only request.') },
+                    t('Revert Text Changes'),
+                    t('Cancel')
                 );
-                return answer === 'Revert Text Changes'
+                return answer === t('Revert Text Changes')
                     ? reportBatch('Reverted', await diffTracker.revertAllChanges(reviewTokens))
                     : { results: reviewTokens.map(token => ({ filePath: token.filePath, status: 'cancelled', reason: 'Revert cancelled' } as ActionResult)), succeeded: 0, failed: reviewTokens.length };
             }
@@ -743,25 +744,25 @@ export async function activate(context: vscode.ExtensionContext) {
                 const result = await diffTracker.revertAllPendingChanges([], opaquePaths, unknownPaths);
                 if (opaquePaths.length || unknownPaths.length) {
                     void vscode.window.showInformationMessage(
-                        `Code Diff Tracker: No text changes can be reverted. ${opaquePaths.length} read-only change(s) need acknowledgement and ${unknownPaths.length} unknown change(s) need attention.`
+                        tr`Code Diff Tracker: No text changes can be reverted. ${opaquePaths.length} read-only change(s) need acknowledgement and ${unknownPaths.length} unknown change(s) need attention.`
                     );
                 }
                 return result;
             }
             const answer = await vscode.window.showWarningMessage(
-                `Revert ${textTokens.length} text file(s)? ${opaquePaths.length} read-only and ${unknownPaths.length} unknown item(s) will remain pending.`,
-                { modal: true, detail: 'Only text resources with a reliable before-image are modified. Read-only and unknown resources are never written or deleted.' },
-                'Revert Text Changes',
-                'Cancel'
+                tr`Revert ${textTokens.length} text file(s)? ${opaquePaths.length} read-only and ${unknownPaths.length} unknown item(s) will remain pending.`,
+                { modal: true, detail: t('Only text resources with a reliable before-image are modified. Read-only and unknown resources are never written or deleted.') },
+                t('Revert Text Changes'),
+                t('Cancel')
             );
-            if (answer !== 'Revert Text Changes') {
+            if (answer !== t('Revert Text Changes')) {
                 const result = await diffTracker.revertAllPendingChanges([], opaquePaths, unknownPaths);
                 result.results.unshift(...textTokens.map(token => ({ filePath: token.filePath, status: 'cancelled', reason: 'Revert cancelled' } as ActionResult)));
                 result.cancelled += textTokens.length;
                 result.failed += textTokens.length;
-                return reportMixedBatch('Revert cancelled', result);
+                return reportMixedBatch(t('Revert cancelled'), result);
             }
-            return reportMixedBatch('Revert result', await diffTracker.revertAllPendingChanges(textTokens, opaquePaths, unknownPaths));
+            return reportMixedBatch(t('Revert result'), await diffTracker.revertAllPendingChanges(textTokens, opaquePaths, unknownPaths));
         })
     );
 
@@ -776,12 +777,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 const crossBranchCount = diffTracker.getCrossBranchKeepCount(tokens);
                 if (crossBranchCount > 0) {
                     const answer = await vscode.window.showWarningMessage(
-                        `Accept ${tokens.length} text file(s), including ${crossBranchCount} eligible text file(s) across Git branches?`,
-                        { modal: true, detail: 'Keep advances the selected review baselines without changing workspace files. Revert across branches remains blocked.' },
-                        'Accept Text Changes',
-                        'Cancel'
+                        tr`Accept ${tokens.length} text file(s), including ${crossBranchCount} eligible text file(s) across Git branches?`,
+                        { modal: true, detail: t('Keep advances the selected review baselines without changing workspace files. Revert across branches remains blocked.') },
+                        t('Accept Text Changes'),
+                        t('Cancel')
                     );
-                    if (answer !== 'Accept Text Changes') {
+                    if (answer !== t('Accept Text Changes')) {
                         return { results: tokens.map(token => ({ filePath: token.filePath, status: 'cancelled', reason: 'Accept cancelled' } as ActionResult)), succeeded: 0, failed: tokens.length } satisfies BatchActionResult;
                     }
                 }
@@ -802,18 +803,18 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             if (crossBranchCount > 0 || opaqueTokens.length > 0 || unknownPaths.length > 0) {
                 const answer = await vscode.window.showWarningMessage(
-                    `Accept ${textTokens.length} text file(s) and acknowledge ${opaqueTokens.length} read-only file(s)? ${unknownPaths.length} unknown item(s) will remain pending.${crossBranchCount > 0 ? ` Includes ${crossBranchCount} eligible text file(s) across Git branches.` : ''}`,
-                    { modal: true, detail: 'Acknowledge advances only the saved file identity. It does not write, delete, restore, or copy read-only file content.' + (crossBranchCount > 0 ? ' Keep advances text review baselines without changing workspace files. Revert across branches remains blocked.' : '') },
-                    'Accept / Acknowledge',
-                    'Cancel'
+                    tr`Accept ${textTokens.length} text file(s) and acknowledge ${opaqueTokens.length} read-only file(s)? ${unknownPaths.length} unknown item(s) will remain pending.${crossBranchCount > 0 ? tr` Includes ${crossBranchCount} eligible text file(s) across Git branches.` : ''}`,
+                    { modal: true, detail: t('Acknowledge advances only the saved file identity. It does not write, delete, restore, or copy read-only file content.') + (crossBranchCount > 0 ? t(' Keep advances text review baselines without changing workspace files. Revert across branches remains blocked.') : '') },
+                    t('Accept / Acknowledge'),
+                    t('Cancel')
                 );
-                if (answer !== 'Accept / Acknowledge') {
+                if (answer !== t('Accept / Acknowledge')) {
                     const results: ActionResult[] = [
                         ...textTokens.map(token => ({ filePath: token.filePath, status: 'cancelled', reason: 'Accept cancelled' } as ActionResult)),
                         ...opaqueTokens.map(token => ({ filePath: token.filePath, status: 'cancelled', reason: 'Acknowledge cancelled' } as ActionResult)),
                         ...unknownPaths.map(filePath => ({ filePath, status: 'needsAttention', reason: 'Review evidence is incomplete' } as ActionResult))
                     ];
-                    return reportMixedBatch('Accept cancelled', {
+                    return reportMixedBatch(t('Accept cancelled'), {
                         results, succeeded: 0, failed: results.length,
                         accepted: 0, acknowledged: 0, reverted: 0,
                         needsConfirmation: 0, needsAttention: unknownPaths.length,
@@ -821,7 +822,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     });
                 }
             }
-            return reportMixedBatch('Accept result', await diffTracker.acceptAllPendingChanges(textTokens, opaqueTokens, unknownPaths));
+            return reportMixedBatch(t('Accept result'), await diffTracker.acceptAllPendingChanges(textTokens, opaqueTokens, unknownPaths));
         })
     );
 
@@ -850,22 +851,22 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.acceptFolderText', async (item?: FolderReviewSelection) => {
             const tokens = folderReviews(item).flatMap(entry => entry.reviewToken ? [{ ...entry.reviewToken }] : []);
             if (!tokens.length) {
-                void vscode.window.showInformationMessage('Code Diff Tracker: No text reviews in this folder.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: No text reviews in this folder.'));
                 return;
             }
             const crossBranchCount = diffTracker.getCrossBranchKeepCount(tokens);
             const answer = await vscode.window.showWarningMessage(
-                `Accept ${tokens.length} text file(s) in this folder as their new baselines?${crossBranchCount > 0 ? ` Includes ${crossBranchCount} eligible text file(s) across Git branches.` : ''}`,
-                { modal: true, detail: 'Read-only and unknown entries are left untouched.' + (crossBranchCount > 0 ? ' Keep does not change workspace files. Revert across branches remains blocked.' : '') },
-                'Accept Text Changes'
+                tr`Accept ${tokens.length} text file(s) in this folder as their new baselines?${crossBranchCount > 0 ? tr` Includes ${crossBranchCount} eligible text file(s) across Git branches.` : ''}`,
+                { modal: true, detail: t('Read-only and unknown entries are left untouched.') + (crossBranchCount > 0 ? t(' Keep does not change workspace files. Revert across branches remains blocked.') : '') },
+                t('Accept Text Changes')
             );
-            if (answer !== 'Accept Text Changes') { return; }
+            if (answer !== t('Accept Text Changes')) { return; }
             return reportBatch('Accepted', await diffTracker.keepAllChanges(tokens));
         }),
         vscode.commands.registerCommand('diffTracker.revertFolderText', async (item?: FolderReviewSelection) => {
             const tokens = folderReviews(item).flatMap(entry => entry.reviewToken ? [entry.reviewToken] : []);
             if (!tokens.length) {
-                void vscode.window.showInformationMessage('Code Diff Tracker: No text reviews in this folder.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: No text reviews in this folder.'));
                 return;
             }
             // Reuse the existing confirmed batch revert, including its durable
@@ -875,15 +876,15 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.acknowledgeFolderOpaque', async (item?: FolderReviewSelection) => {
             const tokens = folderReviews(item).flatMap(entry => entry.opaqueReviewToken ? [entry.opaqueReviewToken] : []);
             if (!tokens.length) {
-                void vscode.window.showInformationMessage('Code Diff Tracker: No read-only reviews in this folder.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: No read-only reviews in this folder.'));
                 return;
             }
             const answer = await vscode.window.showWarningMessage(
-                `Acknowledge ${tokens.length} read-only file(s) in this folder?`,
-                { modal: true, detail: 'Advances only saved file identities; does not modify, delete or restore file contents. Unknown items are unchanged.' },
-                'Acknowledge Read-only Changes'
+                tr`Acknowledge ${tokens.length} read-only file(s) in this folder?`,
+                { modal: true, detail: t('Advances only saved file identities; does not modify, delete or restore file contents. Unknown items are unchanged.') },
+                t('Acknowledge Read-only Changes')
             );
-            if (answer !== 'Acknowledge Read-only Changes') { return; }
+            if (answer !== t('Acknowledge Read-only Changes')) { return; }
             const results: ActionResult[] = [];
             for (const token of tokens) {
                 try { results.push(await diffTracker.acknowledgeOpaqueChange(token.filePath, token)); }
@@ -908,11 +909,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 ? diffTracker.getUnknownReviewToken(filePath) : filePathOrItem?.unknownReviewToken);
             if (!captured) { return missingReview(filePath); }
             const answer = await vscode.window.showWarningMessage(
-                `Reset the unknown baseline for ${displayFileName(filePath)} using its current disk state?`,
-                { modal: true, detail: 'Abandons this file’s unverified history only after the new baseline is safely persisted. Never writes to or removes a workspace file.' },
-                'Reset Unknown Baseline'
+                tr`Reset the unknown baseline for ${displayFileName(filePath)} using its current disk state?`,
+                { modal: true, detail: t('Abandons this file’s unverified history only after the new baseline is safely persisted. Never writes to or removes a workspace file.') },
+                t('Reset Unknown Baseline')
             );
-            if (answer !== 'Reset Unknown Baseline') { return; }
+            if (answer !== t('Reset Unknown Baseline')) { return; }
             return reportAction(await diffTracker.resetUnknownBaseline(filePath, captured));
         }),
         vscode.commands.registerCommand('diffTracker.resetAllUnknownBaselines', async (
@@ -920,16 +921,16 @@ export async function activate(context: vscode.ExtensionContext) {
         ) => {
             const captured = tokens ?? diffTracker.getUnknownReviewTokens();
             if (!captured.length) {
-                void vscode.window.showInformationMessage('Code Diff Tracker: No unknown reviews to reset.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: No unknown reviews to reset.'));
                 return;
             }
             const answer = await vscode.window.showWarningMessage(
-                `Reset up to ${captured.length} Unknown baseline(s) from current disk state?`,
-                { modal: true, detail: 'Each file must be independently verified. Unreadable, dirty, changed or unsaved targets stay Unknown; unrelated reviews and all disk contents are preserved.' },
-                'Reset Unknown Baselines'
+                tr`Reset up to ${captured.length} Unknown baseline(s) from current disk state?`,
+                { modal: true, detail: t('Each file must be independently verified. Unreadable, dirty, changed or unsaved targets stay Unknown; unrelated reviews and all disk contents are preserved.') },
+                t('Reset Unknown Baselines')
             );
-            if (answer !== 'Reset Unknown Baselines') { return; }
-            return reportBatch('Reset Unknown baselines for', await diffTracker.resetAllUnknownBaselines(captured));
+            if (answer !== t('Reset Unknown Baselines')) { return; }
+            return reportBatch(t('Reset Unknown baselines for'), await diffTracker.resetAllUnknownBaselines(captured));
         })
     );
 
@@ -966,7 +967,7 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.undoLastRevert', async () => {
             const result = await diffTracker.undoLastRevert();
             if (result.results.length === 0) {
-                void vscode.window.showInformationMessage('Code Diff Tracker: No recent Revert is available to undo.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: No recent Revert is available to undo.'));
                 return result;
             }
             return reportBatch('Restored', result);
@@ -977,7 +978,7 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.rebuildGitBaseline', async () => {
             const paused = diffTracker.getPausedGitRepositories();
             if (paused.length === 0) {
-                void vscode.window.showInformationMessage('Code Diff Tracker: No Git repository review is paused.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: No Git repository review is paused.'));
                 return false;
             }
             const selected = paused.length === 1
@@ -985,11 +986,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 : await vscode.window.showQuickPick(
                     paused.map(item => ({
                         label: displayFileName(item.repoRoot),
-                        description: item.reason,
+                        description: localizeReason(item.reason),
                         detail: item.repoRoot,
                         value: item
                     })),
-                    { placeHolder: 'Choose the paused repository to archive and rebuild' }
+                    { placeHolder: t('Choose the paused repository to archive and rebuild') }
                 ).then(item => item?.value);
             return selected ? rebuildGitBaseline(selected.repoRoot) : false;
         })
@@ -1000,41 +1001,41 @@ export async function activate(context: vscode.ExtensionContext) {
             // Query the extension-host Git monitor again before preview and after
             // confirmation; never change branches or access a Windows-side file.
             if (!gitContextMonitor?.isReady()) {
-                void vscode.window.showWarningMessage('Code Diff Tracker: Wait for Git context initialization before restoring an archive.');
+                void vscode.window.showWarningMessage(t('Code Diff Tracker: Wait for Git context initialization before restoring an archive.'));
                 return false;
             }
             diffTracker.reconcileRestoredGitContexts(gitContextMonitor.getSnapshots());
             const preview = await diffTracker.previewArchivedGitReview();
             if (preview.status !== 'ready') {
-                void vscode.window.showWarningMessage(`Code Diff Tracker: ${preview.reason}`);
+                void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(preview.reason)}`);
                 return false;
             }
             const archive = preview.archive;
             const git = archive.gitContext;
             const detail = [
-                `Repository: ${git.repoRoot} (${git.kind})`,
-                `Branch: ${git.headName ?? '(detached HEAD)'}; HEAD: ${git.headCommit ?? '(unborn)'}`,
-                `Workspace roots: ${archive.workspaceRoots.join(', ')}`,
-                `Saved recording state: ${archive.isRecording ? 'recording' : 'stopped'}.`,
-                `Saved evidence: ${archive.textBaselines} text baseline(s), ${archive.opaqueBaselines} read-only baseline(s), ${archive.unknownBaselines} unknown before-image(s), ${archive.recoveryRecords} recovery record(s).`,
-                'Pending changes are recalculated against current files; saved evidence is not a historical pending-change count.',
-                'The entire current DiffTracker review state will be replaced and first saved in a separate pre-restore safety backup. On-disk files and Git history are unaffected.',
-                'Only the most recent Archive and Rebuild archive is available. The next rebuild overwrites it; this is not per-branch history.',
-                'Storage belongs to this extension host. With Remote-WSL it is WSL-side workspace storage. Pause external automation before continuing.'
+                tr`Repository: ${git.repoRoot} (${git.kind})`,
+                tr`Branch: ${git.headName ?? t('(detached HEAD)')}; HEAD: ${git.headCommit ?? '(unborn)'}`,
+                tr`Workspace roots: ${archive.workspaceRoots.join(', ')}`,
+                tr`Saved recording state: ${archive.isRecording ? 'recording' : 'stopped'}.`,
+                tr`Saved evidence: ${archive.textBaselines} text baseline(s), ${archive.opaqueBaselines} read-only baseline(s), ${archive.unknownBaselines} unknown before-image(s), ${archive.recoveryRecords} recovery record(s).`,
+                t('Pending changes are recalculated against current files; saved evidence is not a historical pending-change count.'),
+                t('The entire current DiffTracker review state will be replaced and first saved in a separate pre-restore safety backup. On-disk files and Git history are unaffected.'),
+                t('Only the most recent Archive and Rebuild archive is available. The next rebuild overwrites it; this is not per-branch history.'),
+                t('Storage belongs to this extension host. With Remote-WSL it is WSL-side workspace storage. Pause external automation before continuing.')
             ].join('\n\n');
             const answer = await vscode.window.showWarningMessage(
-                'Replace the current DiffTracker review state with the archived Git review?',
-                { modal: true, detail }, 'Restore Archived Review'
+                t('Replace the current DiffTracker review state with the archived Git review?'),
+                { modal: true, detail }, t('Restore Archived Review')
             );
-            if (answer !== 'Restore Archived Review') { return false; }
+            if (answer !== t('Restore Archived Review')) { return false; }
             diffTracker.reconcileRestoredGitContexts(gitContextMonitor.getSnapshots());
             const result = await diffTracker.restoreArchivedGitReview(preview.token);
             refreshReview();
             if (result.status === 'restored') {
-                void vscode.window.showInformationMessage('Code Diff Tracker: Archived review restored and saved. Current files and Git history were not changed; the previous review is separately backed up.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: Archived review restored and saved. Current files and Git history were not changed; the previous review is separately backed up.'));
                 return true;
             }
-            void vscode.window.showWarningMessage(`Code Diff Tracker: ${result.reason ?? result.status}`);
+            void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(result.reason ?? result.status)}`);
             return false;
         })
     );
@@ -1057,19 +1058,19 @@ export async function activate(context: vscode.ExtensionContext) {
 
             return withReviewNavigation(diffTracker, filePath, async () => {
                 const answer = await vscode.window.showWarningMessage(
-                    `Revert changes for ${displayFileName(filePath)}? Review pending changes and save any dirty editors first.`,
+                    tr`Revert changes for ${displayFileName(filePath)}? Review pending changes and save any dirty editors first.`,
                     { modal: true },
-                    'Revert',
-                    'Cancel'
+                    t('Revert'),
+                    t('Cancel')
                 );
 
-                if (answer !== 'Revert') {
+                if (answer !== t('Revert')) {
                     return { status: 'cancelled', filePath, reason: 'Revert cancelled' } satisfies ActionResult;
                 }
 
                 const result = reportAction(await diffTracker.revertFile(filePath, token));
                 if (result.status === 'success') {
-                    void vscode.window.showInformationMessage('File reverted to original content');
+                    void vscode.window.showInformationMessage(t('File reverted to original content'));
                 }
                 return result;
             });
@@ -1139,21 +1140,21 @@ export async function activate(context: vscode.ExtensionContext) {
             const wasRecording = diffTracker.getIsRecording();
             const answer = await vscode.window.showWarningMessage(
                 wasRecording
-                    ? 'Clear pending diffs by rebuilding the review baseline from the current workspace state?'
-                    : 'Clear the saved review baseline, pending diffs and review recovery history while keeping recording stopped?',
+                    ? t('Clear pending diffs by rebuilding the review baseline from the current workspace state?')
+                    : t('Clear the saved review baseline, pending diffs and review recovery history while keeping recording stopped?'),
                 {
                     modal: true,
                     detail: wasRecording
-                        ? 'This discards pending diffs, review evidence and Undo/recovery history only after the replacement baseline is durably saved. Workspace files and observation coverage are unchanged.'
-                        : 'This only discards saved pending diffs and review history. Workspace files and monitoring scope are unchanged; recording remains stopped. This does not guarantee secure erasure of prior backup or filesystem remnants.'
+                        ? t('This discards pending diffs, review evidence and Undo/recovery history only after the replacement baseline is durably saved. Workspace files and observation coverage are unchanged.')
+                        : t('This only discards saved pending diffs and review history. Workspace files and monitoring scope are unchanged; recording remains stopped. This does not guarantee secure erasure of prior backup or filesystem remnants.')
                 },
-                'Clear Diffs',
-                'Cancel'
+                t('Clear Diffs'),
+                t('Cancel')
             );
-            if (answer !== 'Clear Diffs') { return false; }
+            if (answer !== t('Clear Diffs')) { return false; }
             if (diffTracker.getIsRecording() !== wasRecording) {
                 void vscode.window.showWarningMessage(
-                    'Code Diff Tracker: Recording state changed while Clear Diffs was awaiting confirmation; nothing was cleared.'
+                    t('Code Diff Tracker: Recording state changed while Clear Diffs was awaiting confirmation; nothing was cleared.')
                 );
                 return false;
             }
@@ -1161,14 +1162,14 @@ export async function activate(context: vscode.ExtensionContext) {
             // now, not after reset: a later Start owns its own newer request.
             ++recordingRequest;
             if (!await diffTracker.resetBaselineToCurrentState()) {
-                vscode.window.showWarningMessage('Code Diff Tracker: Clear Diffs did not complete. The review remains unavailable or preserved according to the current baseline state; check persistence and coverage warnings.');
+                vscode.window.showWarningMessage(t('Code Diff Tracker: Clear Diffs did not complete. The review remains unavailable or preserved according to the current baseline state; check persistence and coverage warnings.'));
                 return false;
             }
             refreshChangesTree();
             decorationManager.clearAllDecorations();
             vscode.window.showInformationMessage(wasRecording
-                ? 'Code Diff Tracker: Review baseline rebuilt from the current workspace state; workspace files were not modified.'
-                : 'Code Diff Tracker: Saved baseline, pending review, and recovery history cleared; recording remains stopped.');
+                ? t('Code Diff Tracker: Review baseline rebuilt from the current workspace state; workspace files were not modified.')
+                : t('Code Diff Tracker: Saved baseline, pending review, and recovery history cleared; recording remains stopped.'));
             return true;
         })
     );
@@ -1298,12 +1299,12 @@ export async function activate(context: vscode.ExtensionContext) {
             const config = vscode.workspace.getConfiguration('diffTracker');
             const current = getDefaultOpenMode();
             const items: Array<{ label: string; description: string; value: DefaultOpenMode }> = [
-                { label: 'Webview', description: 'Interactive diff panel', value: 'webview' },
-                { label: 'Inline (read-only)', description: 'Virtual inline diff document', value: 'inline' },
-                { label: 'Side-by-Side', description: 'VS Code built-in diff editor', value: 'sideBySide' },
-                { label: 'Original', description: 'Open original file directly', value: 'original' },
-                { label: 'Split: Original | Webview', description: 'Left original file, right webview diff', value: 'splitOriginalWebview' },
-                { label: 'Native Review', description: 'Version-bound text snapshots; other resources use Webview', value: 'nativeReview' }
+                { label: t('Webview'), description: t('Interactive diff panel'), value: 'webview' },
+                { label: t('Inline (read-only)'), description: t('Virtual inline diff document'), value: 'inline' },
+                { label: t('Side-by-Side'), description: t('VS Code built-in diff editor'), value: 'sideBySide' },
+                { label: t('Original'), description: t('Open original file directly'), value: 'original' },
+                { label: t('Split: Original | Webview'), description: t('Left original file, right webview diff'), value: 'splitOriginalWebview' },
+                { label: t('Native Review'), description: t('Version-bound text snapshots; other resources use Webview'), value: 'nativeReview' }
             ];
 
             const selected = await vscode.window.showQuickPick(
@@ -1312,7 +1313,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     description: item.description,
                     value: item.value
                 })),
-                { placeHolder: 'Select default open mode when clicking a changed file' }
+                { placeHolder: t('Select default open mode when clicking a changed file') }
             );
 
             if (!selected) {
@@ -1329,12 +1330,12 @@ export async function activate(context: vscode.ExtensionContext) {
             const config = vscode.workspace.getConfiguration('diffTracker');
             const current = config.get<string>('webviewDiffStyle', 'split');
             const items = [
-                { label: 'Split', description: 'Original and current lines side by side', value: 'split' },
-                { label: 'Unified', description: 'Original and current lines in one column', value: 'unified' }
+                { label: t('Split'), description: t('Original and current lines side by side'), value: 'split' },
+                { label: t('Unified'), description: t('Original and current lines in one column'), value: 'unified' }
             ];
             const selected = await vscode.window.showQuickPick(
                 items.map(item => ({ ...item, label: item.value === current ? `$(check) ${item.label}` : item.label })),
-                { placeHolder: 'Default layout for new WebView panels (close and reopen to apply)' }
+                { placeHolder: t('Default layout for new WebView panels (close and reopen to apply)') }
             );
             if (!selected) { return; }
             const target = config.inspect('webviewDiffStyle')?.workspaceValue !== undefined
@@ -1360,7 +1361,7 @@ export async function activate(context: vscode.ExtensionContext) {
         // pending, even if the editor that started that write has closed.
         if (monitoringScopeController.hasActiveScopeAction()) {
             void vscode.window.showWarningMessage(
-                `Code Diff Tracker: ${monitoringScopeController.getScopeSettingsWriteBlocker() ?? 'Wait for the monitoring-scope action (including quick exclusion confirmation and settings save) to finish before opening Manage Monitoring Scope.'}`
+                tr`Code Diff Tracker: ${localizeReason(monitoringScopeController.getScopeSettingsWriteBlocker()) ?? t('Wait for the monitoring-scope action (including quick exclusion confirmation and settings save) to finish before opening Manage Monitoring Scope.')}`
             );
             return undefined;
         }
@@ -1371,25 +1372,25 @@ export async function activate(context: vscode.ExtensionContext) {
         const scopePanel = WatchExcludePanel.currentPanel;
         const lease = scopePanel ? await scopePanel.acquireQuickExclusion() : undefined;
         const offerRetry = (reason: string) => {
-            void Promise.resolve(vscode.window.showWarningMessage(`Code Diff Tracker: ${reason}`, 'Retry Exclusion'))
-                .then(answer => { if (answer === 'Retry Exclusion') { return excludeFromChanges(target, directory, requireCoverage); } });
+            void Promise.resolve(vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(reason)}`, t('Retry Exclusion')))
+                .then(answer => { if (answer === t('Retry Exclusion')) { return excludeFromChanges(target, directory, requireCoverage); } });
         };
         if (scopePanel && !lease) {
-            offerRetry('The scope editor is busy or did not respond. Your draft is preserved. Retry after the editor finishes loading or its current action completes.');
+            offerRetry(t('The scope editor is busy or did not respond. Your draft is preserved. Retry after the editor finishes loading or its current action completes.'));
             return undefined;
         }
         let committed = false;
         try {
-            const kind = directory ? 'folder' : 'file';
+            const kind = directory ? t('folder') : t('file');
             const outcome = await monitoringScopeController.excludeResource(target, directory, async (paths, draftConflict) => {
-                const action = paths.length ? 'Discard Reviews and Stop Recording' : 'Stop Recording This Path';
+                const action = paths.length ? t('Discard Reviews and Stop Recording') : t('Stop Recording This Path');
                 const answer = await vscode.window.showWarningMessage(
-                    paths.length ? `Stop recording this ${kind} and discard ${paths.length} pending review item(s)?`
-                        : `Stop recording this ${kind} and leave the draft unchanged?`,
+                    paths.length ? tr`Stop recording this ${kind} and discard ${paths.length} pending review item(s)?`
+                        : tr`Stop recording this ${kind} and leave the draft unchanged?`,
                     { modal: true, detail: [
                         target,
-                        ...(draftConflict ? [draftConflict, 'Only this exclusion will be applied. The draft stays unsaved and will require review before saving.'] : []),
-                        'Workspace files will not be modified. Other reviews and baselines are preserved.',
+                        ...(draftConflict ? [localizeReason(draftConflict), t('Only this exclusion will be applied. The draft stays unsaved and will require review before saving.')] : []),
+                        t('Workspace files will not be modified. Other reviews and baselines are preserved.'),
                         ...paths.slice(0, 20)
                     ].join('\n\n') },
                     action
@@ -1398,16 +1399,16 @@ export async function activate(context: vscode.ExtensionContext) {
             }, requireCoverage, lease?.current, lease?.prepare);
             committed = 'scopeCommitted' in outcome && outcome.scopeCommitted === true;
             if (outcome.status === 'applied' || outcome.status === 'alreadyExcluded') {
-                void vscode.window.showInformationMessage(`Code Diff Tracker: ${outcome.reason ?? (outcome.status === 'alreadyExcluded'
-                    ? 'This path is already excluded by the effective monitoring scope.'
-                    : 'Stopped recording the selected path. Workspace files and unrelated reviews are unchanged.')}`);
+                void vscode.window.showInformationMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason) ?? (outcome.status === 'alreadyExcluded'
+                    ? t('This path is already excluded by the effective monitoring scope.')
+                    : t('Stopped recording the selected path. Workspace files and unrelated reviews are unchanged.'))}`);
             } else if (outcome.status !== 'cancelled') {
-                const reason = outcome.reason ?? 'The exclusion did not complete.';
+                const reason = outcome.reason ?? t('The exclusion did not complete.');
                 if (outcome.status === 'conflict' || (outcome.status === 'failed' && !committed)) {
                     offerRetry(reason);
                 } else {
-                    void Promise.resolve(vscode.window.showWarningMessage(`Code Diff Tracker: ${reason}`, 'Manage Monitoring Scope'))
-                        .then(answer => { if (answer === 'Manage Monitoring Scope') { openMonitoringScopeManager(); } });
+                    void Promise.resolve(vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(reason)}`, t('Manage Monitoring Scope')))
+                        .then(answer => { if (answer === t('Manage Monitoring Scope')) { openMonitoringScopeManager(); } });
                 }
             }
             settingsTreeDataProvider.refresh();
@@ -1444,9 +1445,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.recheckObservationCoverage', async () => {
             const outcome = await monitoringScopeController.recheckObservationCoverage();
             if (outcome.status === 'rechecked') {
-                void vscode.window.showInformationMessage('Code Diff Tracker: Observation coverage checked. Original review baselines, pending diffs and Undo are unchanged.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: Observation coverage checked. Original review baselines, pending diffs and Undo are unchanged.'));
             } else {
-                void vscode.window.showWarningMessage(`Code Diff Tracker: ${outcome.reason ?? outcome.status}`);
+                void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason ?? outcome.status)}`);
             }
             settingsTreeDataProvider.refresh();
             return outcome;
@@ -1454,9 +1455,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.rebuildObservationCoverage', async () => {
             const outcome = await monitoringScopeController.rebuildObservationCoverage();
             if (outcome.status === 'rechecked') {
-                void vscode.window.showInformationMessage('Code Diff Tracker: Observation coverage rebuilt. Original review baselines, pending diffs and Undo are unchanged.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: Observation coverage rebuilt. Original review baselines, pending diffs and Undo are unchanged.'));
             } else {
-                void vscode.window.showWarningMessage(`Code Diff Tracker: ${outcome.reason ?? outcome.status}`);
+                void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason ?? outcome.status)}`);
             }
             settingsTreeDataProvider.refresh();
             return outcome;
@@ -1464,9 +1465,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('diffTracker.migrateLegacyWatchRules', async () => {
             const outcome = await monitoringScopeController.migrateLegacyWatchRules();
             if (outcome.status === 'migrated') {
-                void vscode.window.showInformationMessage('Code Diff Tracker: Legacy Global watch rules migrated into this workspace request.');
+                void vscode.window.showInformationMessage(t('Code Diff Tracker: Legacy Global watch rules migrated into this workspace request.'));
             } else {
-                void vscode.window.showWarningMessage(`Code Diff Tracker: ${outcome.reason ?? outcome.status}`);
+                void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason ?? outcome.status)}`);
                 openMonitoringScopeManager();
             }
             settingsTreeDataProvider.refresh();
@@ -1476,16 +1477,16 @@ export async function activate(context: vscode.ExtensionContext) {
             const expectedRequestVersion = monitoringScopeController.getRequestVersion();
             const expectedScopeRevision = diffTracker.getEffectiveMonitoringScope().scopeRevision;
             const answer = await vscode.window.showWarningMessage(
-                'Restore Workspace Settings to the currently effective DiffTracker monitoring scope?',
+                t('Restore Workspace Settings to the currently effective DiffTracker monitoring scope?'),
                 { modal: true },
-                'Restore Effective Scope'
+                t('Restore Effective Scope')
             );
-            if (answer === 'Restore Effective Scope') {
+            if (answer === t('Restore Effective Scope')) {
                 const outcome = await monitoringScopeController.restoreEffectiveScopeConfiguration({expectedRequestVersion,expectedScopeRevision});
                 if (outcome.status === 'restored') {
-                    void vscode.window.showInformationMessage(`Code Diff Tracker: ${outcome.reason ?? 'Effective configuration restored and observation coverage verified.'}`);
+                    void vscode.window.showInformationMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason) ?? t('Effective configuration restored and observation coverage verified.')}`);
                 } else {
-                    void vscode.window.showWarningMessage(`Code Diff Tracker: ${outcome.reason ?? 'Configuration Restore did not complete.'}`);
+                    void vscode.window.showWarningMessage(tr`Code Diff Tracker: ${localizeReason(outcome.reason) ?? t('Configuration Restore did not complete.')}`);
                 }
                 settingsTreeDataProvider.refresh();
                 return outcome.status === 'restored';
@@ -1570,7 +1571,7 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!gitContextAvailable && diffTracker.getIsRecording() && !runningExtensionTests &&
         vscode.workspace.workspaceFolders?.some(folder => folder.uri.scheme === 'file')) {
         void vscode.window.showWarningMessage(
-            'Code Diff Tracker: Git context monitoring is unavailable. Ordinary review continues, but branch/worktree safety detection is disabled.'
+            t('Code Diff Tracker: Git context monitoring is unavailable. Ordinary review continues, but branch/worktree safety detection is disabled.')
         );
     }
 
@@ -1580,9 +1581,9 @@ export async function activate(context: vscode.ExtensionContext) {
     if (restoreOutcome === 'restored' || restoreOutcome === 'recovered' || restoreOutcome === 'incomplete') {
         updateVisibleDecorations();
         if (restoreOutcome === 'recovered') {
-            void vscode.window.showWarningMessage(diffTracker.getPersistenceIssue() ?? 'Code Diff Tracker restored the last-good review session.');
+            void vscode.window.showWarningMessage(localizeReason(diffTracker.getPersistenceIssue()) ?? t('Code Diff Tracker restored the last-good review session.'));
         } else if (restoreOutcome === 'incomplete') {
-            void vscode.window.showWarningMessage(diffTracker.getPersistenceIssue() ?? 'Code Diff Tracker restored the review in paused mode. Rebuild the baseline before review actions.');
+            void vscode.window.showWarningMessage(localizeReason(diffTracker.getPersistenceIssue()) ?? t('Code Diff Tracker restored the review in paused mode. Rebuild the baseline before review actions.'));
         }
     } else if (restoreOutcome === 'absent' &&
         vscode.workspace.getConfiguration('diffTracker').get<boolean>('autoStartRecording', false)) {
@@ -1602,11 +1603,11 @@ export async function deactivate(): Promise<void> {
         gitContextMonitor.dispose();
     }
     if (diffTracker) {
-        await diffTracker.dispose();
+        await diffTracker.dispose(true);
     }
     // Includes the final clear following a fresh recording baseline.
     try { await pendingGitPromptWrites; }
-    catch (error) { console.warn('Code Diff Tracker: Git pause notification state could not be saved', error); }
+    catch (error) { console.warn(t('Code Diff Tracker: Git pause notification state could not be saved'), error); }
     if (decorationManager) {
         decorationManager.dispose();
     }

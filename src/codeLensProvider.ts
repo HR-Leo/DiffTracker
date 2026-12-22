@@ -1,3 +1,4 @@
+import { t } from './l10n';
 import * as vscode from 'vscode';
 import { DiffTracker, TrackChangesEvent } from './diffTracker';
 
@@ -85,21 +86,21 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
         const topRange = new vscode.Range(0, 0, 0, 0);
 
         codeLenses.push(new vscode.CodeLens(topRange, {
-            title: '↩ Revert All',
+            title: t('↩ Revert All'),
             command: 'diffTracker.revertAllBlocksInFile',
             arguments: [filePath, reviewToken],
-            tooltip: 'Revert all changes in this file'
+            tooltip: t('Revert all changes in this file')
         }));
 
         codeLenses.push(new vscode.CodeLens(topRange, {
-            title: '✓ Keep All',
+            title: t('✓ Keep All'),
             command: 'diffTracker.keepAllBlocksInFile',
             arguments: [filePath, reviewToken],
-            tooltip: 'Accept all changes in this file'
+            tooltip: t('Accept all changes in this file')
         }));
 
         codeLenses.push(new vscode.CodeLens(topRange, {
-            title: `${blocks.length} block${blocks.length > 1 ? 's' : ''}`,
+            title: (blocks.length > 1 ? t('{0} blocks', blocks.length) : t('{0} block', blocks.length)),
             command: '',
             arguments: []
         }));
@@ -112,18 +113,18 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
 
             // "Revert" action
             codeLenses.push(new vscode.CodeLens(range, {
-                title: '↩ Revert',
+                title: t('↩ Revert'),
                 command: 'diffTracker.revertBlock',
                 arguments: [filePath, block.blockId, reviewToken],
-                tooltip: 'Revert this block to original content'
+                tooltip: t('Revert this block to original content')
             }));
 
             // "Keep" action
             codeLenses.push(new vscode.CodeLens(range, {
-                title: '✓ Keep',
+                title: t('✓ Keep'),
                 command: 'diffTracker.keepBlock',
                 arguments: [filePath, block.blockId, reviewToken],
-                tooltip: 'Accept this change and remove from diff'
+                tooltip: t('Accept this change and remove from diff')
             }));
 
             // Block counter and navigation
@@ -137,7 +138,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
                         title: '↑',
                         command: 'diffTracker.goToBlock',
                         arguments: [filePath, blocks[index - 1].blockId],
-                        tooltip: 'Go to previous change block'
+                        tooltip: t('Go to previous change block')
                     }));
                 }
 
@@ -154,7 +155,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
                         title: '↓',
                         command: 'diffTracker.goToBlock',
                         arguments: [filePath, blocks[index + 1].blockId],
-                        tooltip: 'Go to next change block'
+                        tooltip: t('Go to next change block')
                     }));
                 }
             }

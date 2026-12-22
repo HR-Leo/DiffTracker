@@ -23,6 +23,9 @@ exports.run = async () => {
     const item = () => view.getChildren(view.getChildren()[0])[0];
     const first = item().record;
     const thread = view.threads.get(first.id);
+    assert.equal(vscode.env.language, process.env.EXPECTED_COMMENT_LOCALE);
+    const zh = vscode.env.language === 'zh-cn';
+    assert.equal(item().description, zh ? '待处理' : 'Open');
     assert.equal(editor.document.getText(thread.range), '需要修改');
     assert.equal(thread.comments[0].body, '补充实际例子');
     assert.equal(first.file, '章节.tex');
@@ -36,6 +39,7 @@ exports.run = async () => {
     }
     assert.equal(thread.comments[1]?.body, '已补充例子');
     assert.equal(item().record.status, 'review');
+    assert.equal(thread.label, `${first.id} · ${zh ? '待审阅' : 'Review'}`);
     await command('submit', { thread, text: '再简洁一些' });
     assert.equal(item().record.status, 'reopened');
     await command('resolve', item());
@@ -49,11 +53,11 @@ exports.run = async () => {
     await editor.edit(edit => edit.replace(editor.selection, '改写'));
     await command('refresh');
     assert.equal(view.threads.has(first.id), false);
-    assert.match(item().description, /Needs location/);
+    assert.equal(item().description, zh ? '重新打开 · 需要重新定位' : 'Reopened · Needs location');
     editor.selection = new vscode.Selection(1, 0, 1, 2);
     await command('reattach', item());
     assert.equal(view.threads.get(first.id).comments.length, 3);
     assert.equal(item().record.anchor.originalText, '改写');
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-    console.log('PASS real host comment creation, agent watch, reply, resolve, navigation and reattachment');
+    console.log(`PASS real host comment creation, agent watch, reply, resolve, navigation and reattachment (${vscode.env.language})`);
 };

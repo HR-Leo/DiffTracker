@@ -1,12 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { localizeReason, t, tr } from './l10n';
 import {
     captureAnchor, documentDigest, locateAnchor, ReviewComment, ReviewCommentStore, sourcePath, Status, statuses
 } from './reviewCommentStore';
 
 const labels: Record<Status, string> = {
-    open: 'Open', discuss: 'Discuss', review: 'Review', reopened: 'Reopened', resolved: 'Resolved'
+    open: t('Open'), discuss: t('Discuss'), review: t('Review'), reopened: t('Reopened'), resolved: t('Resolved')
 };
 const icons: Record<Status, string> = {
     open: 'comment', discuss: 'question', review: 'eye', reopened: 'issue-reopened', resolved: 'pass'
@@ -14,9 +15,9 @@ const icons: Record<Status, string> = {
 const roots = () => (vscode.workspace.workspaceFolders ?? [])
     .filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').slice(0, 120);
-const authorName = (author: string) => author === 'user' ? 'You' : 'Agent';
+const authorName = (author: string) => author === 'user' ? t('You') : 'Agent';
 const conversation = (record: ReviewComment) => [
-    `Original selection (line ${record.anchor.startLine})\n${record.anchor.originalText}`,
+    tr`Original selection (line ${record.anchor.startLine})` + '\n' + record.anchor.originalText,
     ...record.messages.map(m => `${authorName(m.author)}\n${m.body}`)
 ].join('\n\n');
 
@@ -24,11 +25,11 @@ class CommentItem extends vscode.TreeItem {
     constructor(readonly record: ReviewComment, detached: boolean) {
         super(`${record.id}  ${oneLine(record.messages[0].body)}`);
         this.id = record.id;
-        this.description = `${labels[record.status]}${detached ? ' · Needs location' : ''}`;
+        this.description = detached ? tr`${labels[record.status]} · Needs location` : labels[record.status];
         this.iconPath = new vscode.ThemeIcon(detached ? 'warning' : icons[record.status]);
         this.contextValue = record.status === 'resolved' ? 'reviewCommentResolved' : 'reviewComment';
         this.tooltip = conversation(record);
-        this.command = { command: 'diffTracker.comments.open', title: 'Open Comment', arguments: [this] };
+        this.command = { command: 'diffTracker.comments.open', title: t('Open Comment'), arguments: [this] };
     }
 }
 
@@ -87,7 +88,7 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         command('submit', (reply: vscode.CommentReply) => this.save(this.store.reply(this.current(reply.thread), reply.text)));
         command('reply', async (item: CommentItem) => {
             const record = this.current(item);
-            const body = await this.input(`Reply to ${record.id} and send back to the agent`);
+            const body = await this.input(tr`Reply to ${record.id} and send back to the agent`);
             if (body) { await this.save(this.store.reply(record, body)); }
         });
         command('reattach', async (item: CommentItem) => {
@@ -129,7 +130,8 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
     }
 
     private report(error: unknown) {
-        void vscode.window.showErrorMessage(`Review Comments: ${error instanceof Error ? error.message : String(error)}`);
+        const reason = localizeReason(error instanceof Error ? error.message : String(error));
+        void vscode.window.showErrorMessage(tr`Review Comments: ${reason}`);
     }
 
     private current(target: Target) {
@@ -159,10 +161,10 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
 
     private updateView() {
         const total = this.records.filter(r => !this.filter || this.filter === r.status).length;
-        this.view.description = `${this.filter ? labels[this.filter] : 'All'} · ${total}`;
-        this.view.message = this.errors.length ? `Cannot load: ${this.errors.slice(0, 3).join(', ')}. Fix and refresh.` :
-            total ? undefined : this.filter ? 'No matching comments. Change the status filter.' :
-                'Select text in a workspace file and choose Add Review Comment.';
+        this.view.description = `${this.filter ? labels[this.filter] : t('All')} · ${total}`;
+        this.view.message = this.errors.length ? tr`Cannot load: ${this.errors.slice(0, 3).join(', ')}. Fix and refresh.` :
+            total ? undefined : this.filter ? t('No matching comments. Change the status filter.') :
+                t('Select text in a workspace file and choose Add Review Comment.');
         this.change.fire();
     }
 
@@ -266,14 +268,14 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
     private input(prompt: string) {
         return vscode.window.showInputBox({
             prompt, ignoreFocusOut: true, validateInput: text =>
-                !text.trim() || text.length > 16000 ? 'Enter 1 to 16,000 characters.' : undefined
+                !text.trim() || text.length > 16000 ? t('Enter 1 to 16,000 characters.') : undefined
         });
     }
 
     async add() {
         const { root, file, document, anchor } = this.selection();
         const version = document.version;
-        const body = await this.input('Add a local review comment');
+        const body = await this.input(t('Add a local review comment'));
         if (!body) { return; }
         if (document.isClosed || document.version !== version) {
             throw new Error('Text changed while adding a comment. Select it again.');
@@ -307,8 +309,8 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         this.renderDocument(editor.document);
         const thread = this.threads.get(record.id);
         if (!thread) {
-            await vscode.window.showInformationMessage(`${record.id} · Original selection no longer identifiable`, {
-                modal: true, detail: `${conversation(record)}\n\nSelect a new range and choose Reattach to Selection in Comments.`
+            await vscode.window.showInformationMessage(tr`${record.id} · Original selection no longer identifiable`, {
+                modal: true, detail: conversation(record) + '\n\n' + t('Select a new range and choose Reattach to Selection in Comments.')
             });
             return;
         }
@@ -319,8 +321,8 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
 
     private async pickFilter() {
         const picked = await vscode.window.showQuickPick([
-            { label: 'All', status: undefined }, ...statuses.map(status => ({ label: labels[status], status }))
-        ], { placeHolder: 'Filter comments by status' });
+            { label: t('All'), status: undefined }, ...statuses.map(status => ({ label: labels[status], status }))
+        ], { placeHolder: t('Filter comments by status') });
         if (picked) { this.filter = picked.status; this.updateView(); }
     }
 
@@ -337,6 +339,6 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
             'Use {"status":"review","body":"what changed"} or {"status":"discuss","body":"your question"}. ' +
             'Never overwrite existing files in the comments folder, edit the thread JSON or resolve a comment.'
         ].join('\n'));
-        void vscode.window.showInformationMessage(`Copied agent instructions for ${pending.length} comment(s).`);
+        void vscode.window.showInformationMessage(tr`Copied agent instructions for ${pending.length} comment(s).`);
     }
 }

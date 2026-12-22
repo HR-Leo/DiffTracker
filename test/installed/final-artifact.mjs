@@ -230,7 +230,22 @@ export function verifyFinalArtifact(input, { root = ROOT, bindSource = true } = 
     if (bindSource) {
         const source = verifyCheckout(expected, root);
         assert.deepEqual(packageJson, source, 'packaged package.json must match source semantically');
-        for (const [directory, javascriptOnly] of [['out', true], ['webview', false], ['resources', false]]) {
+        const runtimeDirectories = [['out', true], ['webview', false], ['resources', false]];
+        if (source.l10n) {
+            assert.equal(source.l10n, './l10n', 'localization resources must use the bundled directory');
+            runtimeDirectories.push(['l10n', false]);
+            const nlsFiles = readdirSync(root).filter(name => /^package\.nls(?:\.[a-z-]+)?\.json$/i.test(name)).sort();
+            assert.ok(nlsFiles.includes('package.nls.json') && nlsFiles.includes('package.nls.zh-cn.json'),
+                'both default and Simplified Chinese manifest resources must ship');
+            const shippedNls = entries.filter(name => /^extension\/package\.nls(?:\.[a-z-]+)?\.json$/i.test(name))
+                .map(name => path.posix.basename(name)).sort();
+            assert.deepEqual(shippedNls, nlsFiles, 'complete manifest localization resources must match source');
+            for (const name of nlsFiles) {
+                assert.deepEqual(required('extension/' + name), readFileSync(path.join(root, name)),
+                    'packaged manifest localization differs: ' + name);
+            }
+        }
+        for (const [directory, javascriptOnly] of runtimeDirectories) {
             const files = runtimeFiles(root, directory, javascriptOnly);
             const shipped = entries.filter(name => name.startsWith(`extension/${directory}/`) && !name.endsWith('/') &&
                 !name.endsWith('.map') && (!javascriptOnly || name.endsWith('.js'))).sort();
@@ -262,9 +277,12 @@ export function verifyFinalEvidence(summary, expected) {
         'released-prepare', 'candidate-upgrade'];
     assert.ok(Array.isArray(summary.results), 'installed phase results are required');
     assert.deepEqual(summary.results.map(result => result.phase), phases, 'exactly five ordered installed phases are required');
+    const candidateHost = summary.results[0].vscodeVersion;
+    assert.match(candidateHost, /^\d+\.\d+\.\d+$/, 'candidate VS Code Host version is required');
     for (const result of summary.results) {
         const released = result.phase === 'released-prepare';
         assert.equal(result.status, 'passed', `${result.phase} must pass`);
+        assert.equal(result.vscodeVersion, released ? RELEASE.fixtureHostVersion : candidateHost, `${result.phase} VS Code Host`);
         assert.equal(result.productionActivation, true, `${result.phase} must activate the installed production extension`);
         assert.equal(result.version, released ? '0.7.2' : expected.version, `${result.phase} installed version`);
         assert.equal(result.entryHash, released ? summary.release.entryHash : expected.entryHash,

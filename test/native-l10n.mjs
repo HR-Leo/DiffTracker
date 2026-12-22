@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const readJson = file => JSON.parse(readFileSync(path.join(root, file), 'utf8'));
+const manifest = readJson('package.json');
+const english = readJson('package.nls.json');
+const chinese = readJson('package.nls.zh-cn.json');
+const zhUi = readJson('l10n/bundle.l10n.zh-cn.json');
+const zhReasons = readJson('l10n/core.zh-cn.json');
+const unknown = 'Directory observation discovered a file without proven creation; before-image is unknown';
+
+function loadRuntime(locale) {
+    class ThemeIcon { constructor(id) { this.id = id; } }
+    ThemeIcon.File = new ThemeIcon('file');
+    const vscode = {
+        env: { language: locale },
+        EventEmitter: class { event = () => ({}); fire() {} dispose() {} },
+        TreeItem: class { constructor(label, collapsibleState) { Object.assign(this, { label, collapsibleState }); } },
+        TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+        ThemeIcon,
+        Uri: { file: fsPath => ({ fsPath }) },
+        workspace: { workspaceFolders: [], getWorkspaceFolder: () => undefined }
+    };
+    const cache = new Map();
+    function load(file) {
+        if (cache.has(file)) { return cache.get(file).exports; }
+        const module = { exports: {} };
+        cache.set(file, module);
+        const requireFromFile = createRequire(file);
+        const require = specifier => {
+            if (specifier === 'vscode') { return vscode; }
+            if (!specifier.startsWith('.') || specifier.endsWith('.json')) { return requireFromFile(specifier); }
+            const relative = path.resolve(path.dirname(file), specifier + '.js');
+            return existsSync(relative) ? load(relative) : requireFromFile(specifier);
+        };
+        vm.runInNewContext(readFileSync(file, 'utf8'), { module, exports: module.exports, process, Buffer, require },
+            { filename: file });
+        return module.exports;
+    }
+    return {
+        l10n: load(path.join(root, 'out', 'l10n.js')),
+        tree: load(path.join(root, 'out', 'diffTreeView.js'))
+    };
+}
+
+test('all localized command, view, configuration and trust strings resolve in both manifests', () => {
+    const keys = new Set();
+    function inspect(value) {
+        if (typeof value === 'string') {
+            const key = /^%([^%]+)%$/.exec(value)?.[1];
+            if (key) { keys.add(key); }
+        } else if (value && typeof value === 'object') {
+            Object.values(value).forEach(inspect);
+        }
+    }
+    inspect(manifest);
+    assert.deepEqual([...keys].sort(), Object.keys(english).sort());
+    assert.deepEqual(Object.keys(english).sort(), Object.keys(chinese).sort());
+    for (const key of keys) {
+        assert.ok(english[key].trim(), key);
+        assert.match(chinese[key], /\p{Script=Han}/u, key);
+    }
+    for (const command of manifest.contributes.commands) {
+        assert.equal(command.title, '%command.' + command.command.slice('diffTracker.'.length) + '%');
+    }
+    assert.equal(english['command.resetUnknownBaseline'], 'Reset Unknown Baseline (Current Disk State)');
+    assert.equal(chinese['view.changesView'], '更改记录');
+});
+
+test('catalogs preserve interpolation data and do not translate unrecognized diagnostics', () => {
+    const slots = text => [...text.matchAll(/\{\d+\}/g)].map(m => m[0]).sort();
+    for (const [source, translated] of Object.entries({ ...zhReasons, ...zhUi })) {
+        assert.deepEqual(slots(translated), slots(source), source);
+    }
+    for (const locale of ['zh-cn', 'zh-Hans']) {
+        const { l10n: { t, localizeReason } } = loadRuntime(locale);
+        const name = '/home/Original {0} <untouched>.tex';
+        assert.equal(t('Review Snapshot: {0}', name), '审阅快照：' + name);
+        assert.equal(localizeReason(unknown), zhReasons[unknown]);
+        assert.equal(localizeReason('Git branch changed from main to study'), 'Git 分支从 main 变更为 study');
+        assert.equal(localizeReason('unmapped OS error: ' + name), 'unmapped OS error: ' + name);
+    }
+    for (const locale of ['en', 'fr']) {
+        const { l10n: { t, localizeReason } } = loadRuntime(locale);
+        assert.equal(t('Start Recording'), 'Start Recording');
+        assert.equal(localizeReason(unknown), unknown);
+    }
+});
+
+
+test('read-only acknowledgements and cross-branch Keep explain their different effects', () => {
+    const acknowledge = 'Acknowledge advances only the saved file identity. It does not write, delete, restore, or copy read-only file content.';
+    const keep = ' Keep advances text review baselines without changing workspace files. Revert across branches remains blocked.';
+    const { l10n: { t } } = loadRuntime('zh-cn');
+    assert.match(t(acknowledge), /只更新保存的文件身份信息/);
+    assert.match(t(acknowledge), /不会写入、删除、恢复或复制只读文件的内容/);
+    assert.match(t(keep), /更新文本审阅基线/);
+    assert.match(t(keep), /仍不能跨 Git 分支撤销/);
+});
+
+test('Change Recording localizes a real Unknown item and preserves review tokens and file paths', async () => {
+    const token = { filePath: '/test/Original << untouched.tex', reviewRevision: 'source-token', epoch: 3 };
+    const tracker = {
+        getTrackedChanges: () => [{ filePath: token.filePath, reviewKind: 'unknown', unavailableReason: unknown }],
+        getReviewTokens: () => [], getOpaqueReviewTokens: () => [], getUnknownReviewTokens: () => [token],
+        getSubtreeCoverageGaps: () => [], getBaselineState: () => 'ready',
+        getReviewToken: () => undefined, getOpaqueReviewToken: () => undefined, getUnknownReviewToken: () => token
+    };
+    for (const [locale, expected] of [['en', unknown], ['zh-cn', zhReasons[unknown]]]) {
+        const { tree } = loadRuntime(locale);
+        const Provider = Object.values(tree).find(x => typeof x === 'function' && x.prototype?.getChildren);
+        assert.ok(Provider, 'actual Change Recording provider must load');
+        const items = await new Provider(tracker).getChildren();
+        const row = Array.from(items).find(x => x.filePath === token.filePath);
+        assert.ok(row, 'tracker path must not change');
+        assert.match(row.tooltip, new RegExp(expected));
+        assert.equal(row.contextValue, 'unknownFile');
+        assert.equal(row.command.command, 'diffTracker.showWebviewDiff');
+        assert.equal(row.unknownReviewToken, token);
+    }
+});
