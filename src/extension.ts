@@ -118,7 +118,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     if (context.storageUri?.scheme === 'file' && vscode.workspace.isTrusted) {
         const directory = vscode.Uri.joinPath(context.storageUri, 'review-comments');
-        context.subscriptions.push(new ReviewComments(directory.fsPath));
+        context.subscriptions.push(new ReviewComments(directory.fsPath, diffTracker));
     }
 
     // Register settings tree view

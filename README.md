@@ -115,11 +115,15 @@ When stopped, opening Side-by-Side Diff uses a read-only Review Snapshot. Alread
 
 The extension looks for the selected text and uses surrounding text to distinguish repeated passages. If the passage was rewritten or cannot be identified, open the comment to read the original and replies, select the new passage in the same file, then right-click the comment and choose **Reattach to Selection**. File renames and mapping comments to individual diff blocks are not supported.
 
+When the source file was deleted, you can still open its saved conversation. **Review File Changes** opens the deletion when the tracker has retained a reviewable before-image. Reattachment requires an existing source file.
+
 ### Local files and agent replies
 
 Comments live in the `review-comments` folder in VS Code's per-workspace extension storage, outside the source tree. Each thread JSON contains the absolute workspace root, relative file path, selected text (up to 32,000 UTF-16 units), 64 units of context on either side, one-based line and column, document hash and conversation. Treat this directory as private. A local agent needs read and write access there. Clearing pending changes or resolving comments retains the history.
 
 Read each listed thread JSON and verify `anchor.originalText` in the current file. For each pending thread, create the file named by its `replyFile` beside it. Use UTF-8 JSON such as `{"status":"review","body":"Clarified the objective."}` or `{"status":"discuss","body":"Which dataset should I cite?"}`. Do not edit the thread file. Only the current revision's reply is imported. Older reply files remain on disk and are ignored. Messages are limited to 16,000 UTF-16 units and each JSON file to 256 KiB.
+
+Updating a thread requires local extension storage with atomic hard-link support. If the extension host is interrupted, its last committed thread and any pending reply remain available. When a reply arrives during a committed revision change, it is kept on disk but belongs to the previous revision; the extension reports it without importing it as the new reply.
 
 ## Monitoring Scope and File Types
 

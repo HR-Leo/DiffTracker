@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { localizeReason, t, tr } from './l10n';
+import type { DiffTracker } from './diffTracker';
 import {
     captureAnchor, documentDigest, locateAnchor, ReviewComment, ReviewCommentStore, sourcePath, Status, statuses
 } from './reviewCommentStore';
@@ -67,8 +68,12 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
     private disposed = false;
     private errors: string[] = [];
 
-    constructor(directory: string) {
-        this.store = new ReviewCommentStore(directory);
+    constructor(directory: string, private readonly tracker: DiffTracker) {
+        this.store = new ReviewCommentStore(directory, file => {
+            void vscode.window.showWarningMessage(
+                tr`The comment was updated, but agent reply ${file} arrived for the previous revision. The reply file was kept and not imported.`
+            );
+        });
         const command = <T>(name: string, action: (arg: T) => Promise<unknown>) => {
             this.subscriptions.push(vscode.commands.registerCommand(`diffTracker.comments.${name}`, async (arg: T) => {
                 try { await action(arg); } catch (error) { this.report(error); }
@@ -80,7 +85,11 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         command('copyInstructions', () => this.copyInstructions());
         command('open', (item: CommentItem) => this.open(this.current(item)));
         command('showDiff', async (item: CommentItem) => {
-            const file = await this.checkedPath(this.current(item));
+            const { file, exists } = await this.checkedPath(this.current(item));
+            if (!exists && (!this.tracker.getTrackedChange(file)?.isDeleted ||
+                !this.tracker.getReviewToken(file))) {
+                throw new Error('No reviewable deleted-file changes are available.');
+            }
             await vscode.commands.executeCommand('diffTracker.showWebviewDiff', file);
         });
         command('resolve', (item: Target) => this.save(this.store.setResolved(this.current(item), true)));
@@ -103,8 +112,13 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         command('reattach', async (item: CommentItem) => {
             const record = this.current(item);
             const { document, anchor } = this.selection();
-            if (document.uri.fsPath !== sourcePath(record, roots())) {
+            const version = document.version;
+            const { file, exists } = await this.checkedPath(record);
+            if (!exists || document.uri.fsPath !== file) {
                 throw new Error('Select text in the original file first.');
+            }
+            if (document.isClosed || document.version !== version) {
+                throw new Error('Text changed while adding a comment. Select it again.');
             }
             await this.save(this.store.reattach(record, anchor));
         });
@@ -229,6 +243,19 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
 
     private renderDocument(doc: vscode.TextDocument, notify = true) {
         if (this.disposed || !this.hasComments(doc)) { return; }
+        // VS Code may keep a deleted file's old editor buffer open.
+        // Do not treat that cached buffer as an existing on-disk anchor.
+        let regularFile = false;
+        try { regularFile = fs.statSync(doc.uri.fsPath).isFile(); } catch { /* missing or inaccessible */ }
+        if (!regularFile) {
+            for (const record of this.records) {
+                if (sourcePath(record, roots()) !== doc.uri.fsPath) { continue; }
+                this.removeThread(record.id);
+                this.detached.add(record.id);
+            }
+            if (notify) { this.updateView(); }
+            return;
+        }
         const text = doc.getText();
         const hash = documentDigest(text);
         for (const record of this.records) {
@@ -320,22 +347,54 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         const file = sourcePath(record, roots());
         if (!file) { throw new Error('The workspace folder is unavailable.'); }
         const root = await fs.promises.realpath(record.root);
-        const relative = path.relative(root, await fs.promises.realpath(file));
+        // Missing paths can still address a recorded deletion. Prove the
+        // closest existing ancestor is inside the original workspace; a
+        // dangling symlink or a replaced directory does not prove absence.
+        let candidate = file;
+        for (;;) {
+            try { await fs.promises.lstat(candidate); break; }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || candidate === record.root) { throw error; }
+                candidate = path.dirname(candidate);
+            }
+        }
+        const resolved = await fs.promises.realpath(candidate);
+        const relative = path.relative(root, resolved);
         if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) {
             throw new Error('The source file is outside the workspace.');
         }
-        return file;
+        const stat = await fs.promises.stat(resolved);
+        const exists = candidate === file;
+        if (exists ? !stat.isFile() : !stat.isDirectory()) {
+            throw new Error('The source file is not a regular file.');
+        }
+        return { file, exists };
+    }
+
+    private async showConversation(record: ReviewComment, missing = false) {
+        await vscode.window.showInformationMessage(missing
+            ? tr`${record.id} · Source file is missing`
+            : tr`${record.id} · Original selection no longer identifiable`, {
+            modal: true, detail: conversation(record) + '\n\n' + (missing
+                ? t('Use Review File Changes in Comments to inspect a recorded deletion. Reattachment requires the source file to exist.')
+                : t('Select a new range and choose Reattach to Selection in Comments.'))
+        });
     }
 
     private async open(record: ReviewComment) {
-        const file = await this.checkedPath(record);
+        const { file, exists } = await this.checkedPath(record);
+        if (!exists) {
+            this.removeThread(record.id);
+            this.detached.add(record.id);
+            this.updateView();
+            await this.showConversation(record, true);
+            return;
+        }
         const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
         this.renderDocument(editor.document);
         const thread = this.threads.get(record.id);
         if (!thread) {
-            await vscode.window.showInformationMessage(tr`${record.id} · Original selection no longer identifiable`, {
-                modal: true, detail: conversation(record) + '\n\n' + t('Select a new range and choose Reattach to Selection in Comments.')
-            });
+            await this.showConversation(record);
             return;
         }
         editor.selection = new vscode.Selection(thread.range.start, thread.range.end);

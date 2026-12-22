@@ -724,5 +724,8 @@
   "Scope": "监控范围",
   "not recording": "未在记录",
   "Monitoring scope preflight could not enumerate {0} directory; the previous effective scope remains active.": "监控范围预检无法枚举 {0} 个目录；此前的有效监控范围仍生效。",
-  "Monitoring scope preflight could not enumerate {0} directories; the previous effective scope remains active.": "监控范围预检无法枚举 {0} 个目录；此前的有效监控范围仍生效。"
+  "Monitoring scope preflight could not enumerate {0} directories; the previous effective scope remains active.": "监控范围预检无法枚举 {0} 个目录；此前的有效监控范围仍生效。",
+  "No reviewable deleted-file changes are available.": "没有可审阅的已删除文件更改。",
+  "The source file is not a regular file.": "源文件不是普通文件。",
+  "Another extension host is updating this comment. Refresh Comments and try again.": "另一个扩展宿主正在更新此批注。请刷新批注后重试。"
 }

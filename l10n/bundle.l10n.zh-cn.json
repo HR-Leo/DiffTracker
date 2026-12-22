@@ -347,5 +347,8 @@
   "Acknowledge read-only changes for": "已确认只读更改",
   "Code Diff Tracker: {0} — {1}": "Code Diff Tracker：{0} · {1}",
   "Code Diff Tracker: {0}.": "Code Diff Tracker：{0}。",
-  "Select a file": "选择文件"
+  "Select a file": "选择文件",
+  "{0} · Source file is missing": "{0} · 源文件已不存在",
+  "Use Review File Changes in Comments to inspect a recorded deletion. Reattachment requires the source file to exist.": "可在批注中使用“审阅文件更改”查看已记录的删除。重新定位要求源文件存在。",
+  "The comment was updated, but agent reply {0} arrived for the previous revision. The reply file was kept and not imported.": "批注已更新，但 Agent 回复 {0} 对应的是上一版本。回复文件已保留，未导入。"
 }

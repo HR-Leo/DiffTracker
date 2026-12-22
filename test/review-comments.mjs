@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { captureAnchor, locateAnchor, ReviewCommentStore, sourcePath } from '../out/reviewCommentStore.js';
 
 const text = '\\section{背景}\r\n新的🔎研究目标\r\n下一行';
@@ -111,12 +114,130 @@ test('delete refuses invalid IDs, stale confirmations, competing writes and unre
     const threadPath = path.join(directory, `${a.id}.json`);
     const before = await readFile(threadPath, 'utf8');
     await assert.rejects(store.delete(next), /changed/);
-    const lock = `${a.id}.json.tmp`;
-    await write(lock, {});
-    await assert.rejects(store.delete(reviewed), { code: 'EEXIST' });
     assert.equal(await readFile(threadPath, 'utf8'), before);
-    assert.deepEqual((await readdir(directory)).sort(), [`${a.id}.json`, next.replyFile, lock].sort());
+    assert.deepEqual((await readdir(directory)).sort(), [`${a.id}.json`, next.replyFile].sort());
 });
+
+const storeModule = fileURLToPath(new URL('../out/reviewCommentStore.js', import.meta.url));
+const writer = `
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const [modulePath, directory, timing, id] = process.argv.slice(1);
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+        if (timing === 'late-reply') {
+            const current = JSON.parse(await fs.readFile(to, 'utf8'));
+            await fs.writeFile(path.join(directory, current.replyFile),
+                JSON.stringify({ status: 'review', body: 'completed just before commit' }), { flag: 'wx' });
+        } else {
+            if (timing === 'after') { await rename(from, to); }
+            await new Promise(resolve => { process.once('message', resolve); process.send('paused'); });
+            if (timing === 'after') { return; }
+        }
+        await rename(from, to);
+    };
+    const { ReviewCommentStore } = require(modulePath);
+    const store = new ReviewCommentStore(directory, file => process.send({ late: file }));
+    (async () => {
+        const { records } = await store.load();
+        await store.reply(records.find(record => record.id === id), 'from child host');
+        process.disconnect();
+    })().catch(error => { console.error(error); process.exitCode = 1; process.disconnect(); });
+`;
+
+function startWriter(t, directory, id, timing) {
+    const child = spawn(process.execPath, ['--input-type=commonjs', '-e', writer, storeModule, directory, timing, id],
+        { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    const exit = once(child, 'exit');
+    t.after(async () => {
+        if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); }
+        await exit;
+    });
+    const message = Promise.race([
+        once(child, 'message').then(([value]) => value),
+        exit.then(([code, signal]) => { throw new Error(`Child exited before checkpoint: ${code}/${signal}`); })
+    ]);
+    return { child, message, exit };
+}
+
+test('an interrupted update leaves the saved comment and pending agent reply recoverable',
+    { timeout: 10_000 }, async t => {
+        const { directory, create, write } = await fixture(t);
+        const record = await create();
+        const thread = path.join(directory, `${record.id}.json`);
+        const active = startWriter(t, directory, record.id, 'before');
+        assert.equal(await active.message, 'paused');
+        const other = new ReviewCommentStore(directory);
+        await assert.rejects(other.setResolved(record, true), /Another extension host/);
+        await write(record.replyFile, { status: 'review', body: 'agent work survives' });
+        assert.deepEqual(JSON.parse(await readFile(thread, 'utf8')), record);
+        assert.equal(active.child.kill('SIGKILL'), true);
+        await active.exit;
+
+        const attempts = await Promise.all([other.load(), new ReviewCommentStore(directory).load()]);
+        assert.equal(attempts.filter(result => result.records[0]?.status === 'review').length >= 1, true);
+        const { records: [restored], errors } = await new ReviewCommentStore(directory).load();
+        assert.deepEqual(errors, []);
+        assert.equal(restored.revision, 2);
+        assert.deepEqual(restored.messages.map(m => m.body), ['请具体说明', 'agent work survives']);
+        assert.equal((await other.setResolved(restored, true)).status, 'resolved');
+    });
+
+test('a crash after replacing the saved record cannot roll it back or block the next revision',
+    { timeout: 10_000 }, async t => {
+        const { directory, create, write } = await fixture(t);
+        const record = await create();
+        const previousTmp = `${record.id}.json.tmp`;
+        await write(previousTmp, { ignoredLegacyStaging: true });
+        const active = startWriter(t, directory, record.id, 'after');
+        assert.equal(await active.message, 'paused');
+        assert.equal(active.child.kill('SIGKILL'), true);
+        await active.exit;
+        const store = new ReviewCommentStore(directory);
+        const { records: [restored], errors } = await store.load();
+        assert.deepEqual(errors, []);
+        assert.equal(restored.revision, 2);
+        assert.deepEqual(restored.messages.map(m => m.body), ['请具体说明', 'from child host']);
+        await assert.rejects(store.delete(record), /changed/);
+        await store.delete(restored);
+        assert.deepEqual((await store.load()).records, []);
+        assert.deepEqual(JSON.parse(await readFile(path.join(directory, previousTmp), 'utf8')), { ignoredLegacyStaging: true });
+    });
+
+test('delete clears older and current abandoned staging but keeps unrelated threads', async t => {
+    const { directory, create, store } = await fixture(t);
+    const first = await create();
+    const record = await store.setResolved(first, true);
+    const other = await create('unrelated');
+    for (const id of [record.id, other.id]) {
+        for (const revision of [1, 2]) {
+            const abandoned = path.join(directory, `.${id}.${revision}.locks`, 'writer-abandoned');
+            await mkdir(abandoned, { recursive: true });
+            await writeFile(path.join(abandoned, 'thread.json'), 'abandoned private text');
+        }
+    }
+
+    await store.delete(record);
+    const names = await readdir(directory);
+    assert.ok(names.every(name => !name.includes(record.id)));
+    assert.ok(names.includes(`.${other.id}.1.locks`));
+    assert.deepEqual((await store.load()).records.map(entry => entry.id), [other.id]);
+});
+
+test('a reply at the last write boundary is preserved and reported, not silently imported',
+    { timeout: 10_000 }, async t => {
+        const { directory, create, store } = await fixture(t);
+        const record = await create();
+        const active = startWriter(t, directory, record.id, 'late-reply');
+        assert.deepEqual(await active.message, { late: record.replyFile });
+        assert.deepEqual(await active.exit, [0, null]);
+        const { records: [updated], errors } = await store.load();
+        assert.deepEqual(errors, []);
+        assert.equal(updated.revision, 2);
+        assert.equal(updated.messages.length, 2);
+        assert.equal(JSON.parse(await readFile(path.join(directory, record.replyFile), 'utf8')).body,
+            'completed just before commit');
+    });
 
 test('invalid reply, attempted agent resolution and corrupt thread do not affect valid records', async t => {
     const { directory, store, create, write } = await fixture(t);

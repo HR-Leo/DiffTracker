@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs/promises';
+import { hostname } from 'os';
 import * as path from 'path';
 
 export const statuses = ['open', 'discuss', 'review', 'reopened', 'resolved'] as const;
@@ -100,8 +101,79 @@ async function readJson(file: string) {
     return JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 }
 
+const localHost = `${process.platform}:${hostname()}`;
+const busy = () => new Error('Another extension host is updating this comment. Refresh Comments and try again.');
+
+async function exists(file: string) {
+    return (await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') { throw error; }
+    })) !== undefined;
+}
+
+function ownerHasExited(owner: { host?: unknown; pid?: unknown }) {
+    if (owner?.host !== localHost || typeof owner.pid !== 'number' ||
+        !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.pid > 0x7fffffff) {
+        return false;
+    }
+    try {
+        process.kill(owner.pid, 0);
+        return false;
+    } catch (error) {
+        // ESRCH proves the local PID is gone. Ambiguous results and reused PIDs fail closed.
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+}
+
+async function withRevisionLock(
+    directory: string, record: ReviewComment,
+    work: (temp: string, commit: () => void) => Promise<void>
+) {
+    const locks = path.join(directory, `.${record.id}.${record.revision}.locks`);
+    await fs.mkdir(locks, { recursive: true, mode: 0o700 });
+    let last = 0;
+    for (const name of await fs.readdir(locks)) {
+        const match = /^([1-9][0-9]*)\.claim$/.exec(name);
+        if (match) { last = Math.max(last, Number(match[1])); }
+    }
+    if (!Number.isSafeInteger(last + 1)) { throw busy(); }
+    if (last && !await exists(path.join(locks, `${last}.done`))) {
+        const owner = await readJson(path.join(locks, `${last}.claim`));
+        if (!ownerHasExited(owner)) { throw busy(); }
+    }
+
+    const candidate = await fs.mkdtemp(path.join(locks, 'writer-'));
+    const owner = path.join(candidate, 'owner.json');
+    let claimed = false;
+    let committed = false;
+    try {
+        await fs.writeFile(owner, JSON.stringify({ pid: process.pid, host: localHost }), { mode: 0o600 });
+        try {
+            // Claim a new generation atomically: never remove/replace the old owner's claim
+            // during recovery, so two recovering hosts cannot clear a fresh writer's lock.
+            await fs.link(owner, path.join(locks, `${last + 1}.claim`));
+            claimed = true;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') { throw busy(); }
+            throw error;
+        }
+        await work(path.join(candidate, 'thread.json'), () => { committed = true; });
+    } finally {
+        if (committed) {
+            // Only after the canonical revision changed (or was removed). Stale contenders
+            // for this revision must still check the canonical record before any write.
+            await fs.rm(locks, { recursive: true, force: true }).catch(() => undefined);
+        } else {
+            if (claimed) {
+                await fs.writeFile(path.join(locks, `${last + 1}.done`), '', { flag: 'wx', mode: 0o600 })
+                    .catch(() => undefined);
+            }
+            await fs.rm(candidate, { recursive: true, force: true }).catch(() => undefined);
+        }
+    }
+}
+
 export class ReviewCommentStore {
-    constructor(readonly directory: string) {}
+    constructor(readonly directory: string, private readonly onLateReply?: (file: string) => void) {}
 
     private async write(record: ReviewComment, previous?: ReviewComment, importing = false) {
         validate(record, record.id);
@@ -124,25 +196,27 @@ export class ReviewCommentStore {
     // Deletions take the same lock and check the same snapshot as edits and imports.
     private async update(previous: ReviewComment, data: string | undefined, importing = false) {
         const file = path.join(this.directory, `${previous.id}.json`);
-        const temp = `${file}.tmp`;
-        const handle = await fs.open(temp, 'wx', 0o600);
-        let renamed = false;
-        try {
-            try {
-                if (data !== undefined) { await handle.writeFile(data); }
-            } finally { await handle.close(); }
+        // Fast stale check before creating an obsolete lock directory. Recheck inside it.
+        const checkCurrent = async () => {
             const current = await readJson(file);
             if (JSON.stringify(current) !== JSON.stringify(previous)) {
                 throw new Error('The conversation changed. Refresh Comments and try again.');
             }
-            if (!importing && previous.replyFile) {
-                const pending = await fs.lstat(path.join(this.directory, previous.replyFile)).catch((error: NodeJS.ErrnoException) => {
-                    if (error.code !== 'ENOENT') { throw error; }
-                });
-                if (pending) { throw new Error('An agent reply is pending. Refresh Comments before continuing.'); }
+        };
+        const reply = !importing && previous.replyFile ? path.join(this.directory, previous.replyFile) : undefined;
+        const checkPendingReply = async () => {
+            if (reply && await exists(reply)) {
+                throw new Error('An agent reply is pending. Refresh Comments before continuing.');
             }
+        };
+        await checkCurrent();
+        await withRevisionLock(this.directory, previous, async (temp, commit) => {
+            await checkCurrent();
+            if (data !== undefined) { await fs.writeFile(temp, data, { mode: 0o600 }); }
+            await checkPendingReply();
             if (data === undefined) {
                 // Keep the complete conversation until its old reply files are gone.
+                await this.discardAbandonedStaging(previous, temp);
                 const replyPattern = new RegExp(`^${previous.id}\\.([1-9][0-9]*)\\.reply\\.json$`);
                 for (const name of await fs.readdir(this.directory)) {
                     const match = replyPattern.exec(name);
@@ -150,13 +224,36 @@ export class ReviewCommentStore {
                         await fs.unlink(path.join(this.directory, name));
                     }
                 }
+                await checkPendingReply();
                 await fs.unlink(file);
             } else {
                 await fs.rename(temp, file);
-                renamed = true;
             }
-        } finally {
-            if (!renamed) { await fs.unlink(temp).catch(() => undefined); }
+            commit();
+            // Agent writers do not take the extension's lock. A reply arriving after the
+            // final check is kept on disk but must not be mistaken for an imported reply.
+            if (reply && await exists(reply).catch(() => false)) {
+                this.onLateReply?.(path.basename(reply));
+            }
+        });
+    }
+
+    private async discardAbandonedStaging(record: ReviewComment, temp: string) {
+        const activeWriter = path.dirname(temp);
+        const currentLocks = path.dirname(activeWriter);
+        const lockPattern = new RegExp(`^\\.${record.id}\\.([1-9][0-9]*)\\.locks$`);
+        for (const name of await fs.readdir(this.directory)) {
+            const match = lockPattern.exec(name);
+            if (match && Number(match[1]) < record.revision) {
+                await fs.rm(path.join(this.directory, name), { recursive: true, force: true });
+            }
+        }
+        // We own this generation. Other writers for this revision cannot stage
+        // comment text while our claim is live. Leave their immutable claims alone.
+        for (const name of await fs.readdir(currentLocks)) {
+            if (name.startsWith('writer-') && name !== path.basename(activeWriter)) {
+                await fs.rm(path.join(currentLocks, name), { recursive: true, force: true });
+            }
         }
     }
 
