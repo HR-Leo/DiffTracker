@@ -8,6 +8,89 @@ export function registerRecheckObservationCoverage(h, fixture) {
     const ownerFor = directory => [...nativeDirectoryWatchers].reverse().find(owner =>
         owner.active && path.resolve(String(owner.directory)) === directory);
     const savedState = tracker => JSON.parse(fs.readFileSync(path.join(tracker.storageUri.fsPath, 'session-state.json'), 'utf8'));
+    test('RECHECK ignored directory gap sleeps across reload and wakes on policy removal', () => fixture(async context => {
+        let {tracker} = context;
+        const {dir, scope} = context;
+        const parent = path.join(dir, 'scripts');
+        const cache = path.join(parent, '__pycache__');
+        const policy = path.join(dir, '.gitignore');
+        const text = path.join(dir, 'review.txt');
+        fs.mkdirSync(cache, {recursive:true});
+        fs.writeFileSync(text, 'original');
+        fs.writeFileSync(policy, '');
+        assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status, 'applied');
+        // Rules Apply does not capture unrelated ordinary files as a new baseline.
+        tracker.fileSnapshots.set(text, 'original');
+        tracker.baselineExistingFiles.add(text);
+        fs.writeFileSync(text, 'edited');
+        await tracker.readFileAndUpdate(text, Uri.file(text));
+        assert.equal(tracker.getTrackedChange(text)?.reviewKind, 'text');
+        tracker.importedCoverageObligations.add(parent);
+        tracker.setUnprovenDirectoryCoverageGap(cache, 'supplemental-watcher-directory-change-gap', 'Unverified directory');
+        const visible = () => tracker.getSubtreeCoverageGaps().some(gap => gap.targetPath === cache);
+        assert.equal(visible(), true);
+        fs.writeFileSync(policy, '__pycache__/\n');
+        await tracker.refreshIgnoreMatchers();
+        assert.equal(tracker.isPathIgnored(Uri.file(cache), true), true);
+        assert.equal(visible(), false);
+        assert.equal((await tracker.recheckObservationCoverage()).status, 'rechecked');
+        assert.ok(savedState(tracker).coverageGaps.some(([key, record]) => key === cache && record.subtree));
+
+        const storage = tracker.storageUri;
+        await tracker.dispose();
+        tracker = new h.DiffTracker(storage);
+        h.setTracker(tracker);
+        assert.equal(await tracker.restorePersistedState(), 'restored');
+        assert.equal(visible(), false);
+        assert.equal(tracker.getCoverageGaps().some(([key]) => key === cache), false);
+        assert.equal((await tracker.recheckObservationCoverage()).status, 'rechecked');
+        assert.equal(tracker.getOriginalContent(text), 'original');
+        assert.equal(tracker.getTrackedChange(text)?.currentContent, 'edited');
+        fs.writeFileSync(policy, '');
+        await tracker.refreshIgnoreMatchers();
+        assert.equal(visible(), true, 'the ignored directory was never certified');
+        assert.equal((await tracker.recheckObservationCoverage()).status, 'rechecked');
+        assert.equal(visible(), false);
+    }, 'rules'));
+    for (const guard of ['include', 'review', 'unknown', 'wholeWorkspace', 'unverified', 'active sibling']) {
+        test(`RECHECK ignored directory preserves ${guard}`, () => fixture(async ({tracker, dir, scope}) => {
+            const cache = path.join(dir, 'cache');
+            const child = path.join(cache, 'pending.txt');
+            const sibling = path.join(dir, 'watched');
+            fs.mkdirSync(cache);
+            fs.mkdirSync(sibling);
+            fs.writeFileSync(child, 'original');
+            const policy = path.join(dir, '.gitignore');
+            fs.writeFileSync(policy, '');
+            if (guard === 'include') {
+                scope = validateAndCanonicalizeScope({
+                    mode:'rules', includes:[{scope:'all', path:'cache/pending.txt'}], excludes:[]
+                }, tracker.currentWorkspaceRootIdentities()).scope;
+            }
+            assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status, 'applied');
+            if (guard === 'review') {
+                tracker.fileSnapshots.set(child, 'original');
+                tracker.baselineExistingFiles.add(child);
+                fs.writeFileSync(child, 'edited');
+                await tracker.readFileAndUpdate(child, Uri.file(child));
+                assert.equal(tracker.getTrackedChange(child)?.reviewKind, 'text');
+            } else if (guard === 'unknown') {
+                tracker.recordUnresolvedBaseline(child, 'Unknown original');
+            }
+            tracker.setUnprovenDirectoryCoverageGap(cache, 'supplemental-watcher-directory-change-gap', 'Unverified directory');
+            fs.writeFileSync(policy, 'cache/\n');
+            await tracker.refreshIgnoreMatchers();
+            if (guard === 'unverified') { tracker.ignoreRefreshVersion++; }
+            if (guard === 'active sibling') {
+                tracker.setSubtreeCoverageGap(sibling, 'supplemental-watcher-runtime-gap', 'Watcher failed');
+            }
+            const expected = guard === 'active sibling' ? sibling : cache;
+            assert.deepEqual(tracker.getSubtreeCoverageGaps().map(gap => gap.targetPath), [expected]);
+            assert.ok(tracker.getCoverageGaps().some(([target]) => target === expected));
+            if (guard === 'review') { assert.equal(tracker.getTrackedChange(child)?.currentContent, 'edited'); }
+            if (guard === 'unknown') { assert.equal(tracker.getTrackedChange(child)?.reviewKind, 'unknown'); }
+        }, guard === 'wholeWorkspace' ? 'wholeWorkspace' : 'rules'));
+    }
     for(const failure of ['none','native','persistence'])
     test(`RECHECK upgrades a 0.8.10 unnamed runtime record without replacing baselines or Undo (${failure})`, () => fixture(async context => {
         let {tracker}=context;
