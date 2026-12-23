@@ -263,6 +263,18 @@ if (realBoundedFileRead) {
 }
 const tests=[];
 function test(name,run) { tests.push({name,run}); }
+// Only an explicit capability probe may skip a case. Errors during the
+// actual replacement, tracker action or cleanup must still fail the test.
+class SymlinkUnavailable extends Error {}
+function requireSymlink(target, probe, type = 'file') {
+    try {
+        fs.symlinkSync(target, probe, type);
+    } catch (error) {
+        if (error.code !== 'EPERM' && error.code !== 'EACCES') { throw error; }
+        throw new SymlinkUnavailable(`${type} symlink creation denied: ${error.code}`);
+    }
+    fs.unlinkSync(probe);
+}
 const succeeded = r => r===true || r?.status==='success';
 let tracker;
 let index=0;
@@ -6041,7 +6053,7 @@ test('ISSUE-26 failed Unknown baseline publication rolls back previous persisted
 });
 
 registerPR12BoundedInvariants({
-    test, vscode, Uri, DiffTracker, file, document, pause, faults,
+    test, vscode, Uri, DiffTracker, file, document, pause, faults, requireSymlink,
     createStatusBarManager: current => {
         const boundary = {StatusBarAlignment:{Right:2},ThemeColor:class {constructor(id){this.id=id;}},
             window:{createStatusBarItem:()=>({show(){},dispose(){}})}};
@@ -6433,6 +6445,7 @@ if(process.env.DT_PARENT_ONLY==='1') { const selected=tests.filter(t=>t.name.sta
 if(process.env.DT_AUDIT_ONLY==='1') { const selected=tests.filter(t=>t.name.startsWith('AUDIT-'));tests.splice(0,tests.length,...selected); }
 if(process.env.DT_KNOWN_P0==='1'||process.env.DT_LEGACY_MANUAL==='1') {tests.splice(stage1Count+4);tests.splice(0,stage1Count+(process.env.DT_LEGACY_MANUAL==='1'?2:0));}
 let failures=0;
+let symlinkSkips=0;
 for(const {name,run} of tests) {
     // Configured-scope policy discovery now reads the real filesystem. Keep
     // top-level regressions isolated so a .gitignore created by one fixture
@@ -6441,9 +6454,18 @@ for(const {name,run} of tests) {
     docs.length=0; watcherInstances.length=0; nativeDirectoryWatchers.length=0; faults.clear(); barriers.clear(); automationOnly=false;watchExclude=[];listedFiles=[];listedIgnores=[];vscodeExcludes={}; tracker=new DiffTracker();
     tracker.isRecording=true; tracker.externalWatcherEnabled=true; tracker.snapshotInitialized=true;
     try { await run(); console.log(`PASS ${name}`); }
-    catch(e) { failures++; console.error(`FAIL ${name}\n${e.stack}`); }
+    catch(e) {
+        if (e instanceof SymlinkUnavailable) {
+            symlinkSkips++;
+            console.log(`SKIP ${name} (${e.message})`);
+        } else {
+            failures++;
+            console.error(`FAIL ${name}\n${e.stack}`);
+        }
+    }
     finally { await tracker.dispose(); }
 }
 fs.rmSync(root,{recursive:true,force:true});
-console.log(`${tests.length-failures}/${tests.length} ${process.env.DT_LEGACY_MANUAL==='1'?'historical authorship-inference diagnostics':process.env.DT_KNOWN_P0==='1'?'known-P0 conservative safety probes':'production tracker regressions'} passed (mocked VS Code boundary; not Extension Host).`);
-process.exitCode=failures?1:0;
+if (symlinkSkips) { console.log(`Symlink permission skips: ${symlinkSkips}`); }
+console.log(`${tests.length-failures-symlinkSkips}/${tests.length} ${process.env.DT_LEGACY_MANUAL==='1'?'historical authorship-inference diagnostics':process.env.DT_KNOWN_P0==='1'?'known-P0 conservative safety probes':'production tracker regressions'} passed (mocked VS Code boundary; not Extension Host).`);
+process.exitCode = failures || (symlinkSkips && process.env.DT_TEST_FILTER) ? 1 : 0;

@@ -548,14 +548,12 @@ export function registerRecheckObservationCoverage(h, fixture) {
     }));
 
     for(const late of ['transient-identity','owner-failure','overflow','excluded-noise','overflow-budget','stop','regional-unrelated-overflow','regional-selected-overflow','regional-parent-overflow'])
-    test(`RECHECK reports post-certification ${late} after replay without accepting new baselines`,()=>fixture(async context=>{
+    test(`RECHECK reports post-certification ${late} after replay without accepting new baselines${late === 'transient-identity' ? ' (symlink)' : ''}`,()=>fixture(async context=>{
         let {tracker}=context;const {dir}=context;
         const identityTarget=path.join(dir,'src','a.ts'),surrogate=path.join(dir,'surrogate.txt');
         if(late==='transient-identity'){
             fs.mkdirSync(path.dirname(identityTarget));fs.writeFileSync(identityTarget,'identity baseline');fs.writeFileSync(surrogate,'surrogate');
-            const probe=path.join(dir,'identity-probe');
-            try{fs.symlinkSync(surrogate,probe);fs.unlinkSync(probe);}
-            catch(error){if(['EPERM','EACCES'].includes(error.code)){console.log('SKIP identity replay requires symlink permission');return;}throw error;}
+            h.requireSymlink(surrogate, path.join(dir, 'identity-probe'));
         }
         let target=await seed(context);
         const regional=late.startsWith('regional-');

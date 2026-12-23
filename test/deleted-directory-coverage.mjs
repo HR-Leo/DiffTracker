@@ -254,9 +254,11 @@ export function registerDeletedDirectoryCoverage(h, fixture) {
     }));
 
     for (const replacement of ['file','symlink']) test(`DELETED-COVERAGE directory to ${replacement} never certifies absence`, () => fixture(async ({tracker,dir,scope}) => {
-        if (replacement === 'symlink' && process.platform === 'win32') { console.log('SKIP synthetic symlink replacement on Windows without link privileges'); return; }
         const {root,file} = await seed(tracker,dir,scope);
         const other=path.join(dir,'other');fs.mkdirSync(other);
+        if (replacement === 'symlink' && process.platform === 'win32') {
+            h.requireSymlink(other, path.join(dir, 'directory-link-probe'), 'dir');
+        }
         fs.rmSync(root,{recursive:true});
         if (replacement === 'file') { fs.writeFileSync(root,'replacement file'); }
         else { fs.symlinkSync(other,root,'dir'); }

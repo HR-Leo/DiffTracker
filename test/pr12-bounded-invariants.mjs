@@ -141,7 +141,7 @@ export function registerPR12BoundedInvariants(h) {
         assert.equal(tracker.getCoverageGaps().length,1);
     }));
 
-    test('Issue #39 alias uncertainty follows effective exclusions and requires a workspace owner',()=>fixture(async({tracker,dir})=>{
+    test('Issue #39 alias uncertainty follows effective exclusions and requires a workspace owner (symlink)',()=>fixture(async({tracker,dir})=>{
         const target=path.join(dir,'.aws');
         fs.mkdirSync(target);
         const sibling=path.join(dir,'other');
