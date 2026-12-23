@@ -37,14 +37,21 @@ const untilStable = async (description, predicate, stableMilliseconds = 750, tim
     throw new Error(`Timed out waiting for stable ${description}`);
 };
 const state = () => vscode.commands.executeCommand('diffTracker._testState');
-const pending = async name => (await state()).trackedChanges.find(item => item.filePath === uri(name).fsPath);
-const reviewablePending = async name => {
-    const current = await state();
+const pendingIn = (current, name) => {
     const filePath = uri(name).fsPath;
-    const change = current.trackedChanges.find(item => item.filePath === filePath);
-    return change && !change.unavailableReason && current.reviewTokens.some(token => token.filePath === filePath)
+    return current.trackedChanges.find(item => item.filePath === filePath);
+};
+const pending = async name => pendingIn(await state(), name);
+const reviewableIn = (current, name) => {
+    const change = pendingIn(current, name);
+    return change && !change.unavailableReason && current.reviewTokens.some(token => token.filePath === change.filePath)
         ? change
         : undefined;
+};
+const reviewablePending = async name => reviewableIn(await state(), name);
+const mixedReviewsReady = async () => {
+    const current = await state();
+    return reviewableIn(current, 'existing.txt') && pendingIn(current, 'new-image.png')?.reviewKind === 'opaque';
 };
 const read = async name => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri(name)));
 const write = (name, content) => vscode.workspace.fs.writeFile(uri(name), new TextEncoder().encode(content));
@@ -683,8 +690,7 @@ module.exports = async function runExtensionHostScenario() {
         await write('existing.txt', 'mixed accept text\n');
         const mixedAcceptBinary = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 2]);
         await vscode.workspace.fs.writeFile(uri('new-image.png'), mixedAcceptBinary);
-        await untilStable('S2 mixed Accept text review', () => reviewablePending('existing.txt'));
-        await untilStable('S2 mixed Accept opaque review', async () => (await pending('new-image.png'))?.reviewKind === 'opaque');
+        await untilStable('S2 mixed Accept text and opaque reviews', mixedReviewsReady);
         const mixedAccept = await vscode.commands.executeCommand('diffTracker._testAcceptAllPending');
         assert.equal(mixedAccept.accepted, 1, JSON.stringify(mixedAccept));
         assert.equal(mixedAccept.acknowledged, 1, JSON.stringify(mixedAccept));
@@ -699,8 +705,7 @@ module.exports = async function runExtensionHostScenario() {
         await write('existing.txt', 'mixed revert text\n');
         const mixedRevertBinary = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 3]);
         await vscode.workspace.fs.writeFile(uri('new-image.png'), mixedRevertBinary);
-        await untilStable('S2 mixed Revert text review', () => reviewablePending('existing.txt'));
-        await untilStable('S2 mixed Revert opaque review', async () => (await pending('new-image.png'))?.reviewKind === 'opaque');
+        await untilStable('S2 mixed Revert text and opaque reviews', mixedReviewsReady);
         const mixedRevert = await vscode.commands.executeCommand('diffTracker._testRevertAllPending');
         assert.equal(mixedRevert.reverted, 1, JSON.stringify(mixedRevert));
         assert.equal(mixedRevert.needsConfirmation, 1, JSON.stringify(mixedRevert));
@@ -830,26 +835,24 @@ module.exports = async function runExtensionHostScenario() {
         fs.writeFileSync(path.join(s4bBlindDir, 'created.txt'), 's4b created after\n');
         fs.unlinkSync(path.join(s4bBlindDir, 'deleted.txt'));
         fs.writeFileSync(path.join(s4bBlindDir, 'changed.png'), recheckOpaquePending);
-        await untilStable('S4-B watcher-excluded changed file', async () =>
-            (await pending('dist/s4b-blind/changed.txt'))?.currentContent === 's4b changed after\n');
-        await untilStable('S4-B watcher-excluded created file', async () => {
-            const change = await pending('dist/s4b-blind/created.txt');
-            return change?.baselineExists === false && change.currentExists === true ? change : undefined;
-        });
-        await untilStable('S4-B watcher-excluded deleted file', async () =>
-            (await pending('dist/s4b-blind/deleted.txt'))?.isDeleted === true);
-        console.log('PASS HOST-S4-B literal watcher blind subtree observes create/change/delete');
-
-        // Exercise the public command against the active extension. Recheck
-        // must retain these existing reviews, unlike Reset or Stop/Start.
-        await untilStable('Recheck opaque pending review before command', async () => {
+        // Require the whole batch to coexist throughout the same stability
+        // window. An earlier review must not disappear as a later one settles.
+        await untilStable('S4-B watcher-excluded text and opaque reviews before Recheck', async () => {
             const current = await state();
-            const change = current.trackedChanges.find(item => item.filePath === uri('dist/s4b-blind/changed.png').fsPath);
-            return current.baselineState === 'ready' && change?.reviewKind === 'opaque' &&
+            const review = name => pendingIn(current, `dist/s4b-blind/${name}`);
+            const created = review('created.txt');
+            const change = review('changed.png');
+            return review('changed.txt')?.currentContent === 's4b changed after\n' &&
+                created?.baselineExists === false && created.currentExists === true &&
+                review('deleted.txt')?.isDeleted === true &&
+                current.baselineState === 'ready' && change?.reviewKind === 'opaque' &&
                 change.baselineFingerprint === fingerprint(recheckOpaqueBaseline) &&
                 change.currentFingerprint === fingerprint(recheckOpaquePending) &&
                 current.opaqueReviewTokens.some(token => token.filePath === change.filePath);
         });
+        console.log('PASS HOST-S4-B literal watcher blind subtree observes create/change/delete');
+        // Exercise the public command against the active extension. Recheck
+        // must retain these existing reviews, unlike Reset or Stop/Start.
         const recheckPaths = ['changed.txt', 'created.txt', 'deleted.txt', 'changed.png']
             .map(name => uri(`dist/s4b-blind/${name}`).fsPath);
         for (const filePath of recheckPaths) {
