@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
@@ -260,8 +261,10 @@ try {
         const secondary = path.join(coverageRoot, path.basename(secondRoot));
         const workspace = path.join(coverageRoot, 'coverage.code-workspace');
         mkdirSync(coverageRoot);
-        cpSync(workspacePath, primary, { recursive: true });
-        cpSync(secondRoot, secondary, { recursive: true });
+        // Keep the Unicode workspace name, but avoid Node 22's native
+        // recursive cpSync path on Windows. Finish both copies before launch.
+        await cp(workspacePath, primary, { recursive: true });
+        await cp(secondRoot, secondary, { recursive: true });
         writeFileSync(workspace, JSON.stringify({ folders: [{ path: primary }, { path: secondary }] }));
         const coverage = {
             ...hostOptions,

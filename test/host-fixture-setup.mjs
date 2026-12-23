@@ -233,6 +233,9 @@ test('S4 settings are seeded after Native exits and restores its files, before t
             } else if (phase === 'coverage') {
                 assert.equal(process.platform, 'win32');
                 assert.equal(storage, undefined, 'coverage must not own restart storage');
+                assert.equal(path.basename(workspace), 'workspace 中文');
+                assert.equal(fs.statSync(target).isDirectory(), true, 'preserve the empty watcher target');
+                assert.equal(fs.readFileSync(path.join(workspace, '.git', 'HEAD'), 'utf8').trim(), 'ref: refs/heads/main');
                 const secondary = env.DIFF_TRACKER_HOST_SECOND_ROOT;
                 assert.deepEqual(JSON.parse(fs.readFileSync(options.launchArgs[0], 'utf8')).folders,
                     [{ path: workspace }, { path: secondary }]);
