@@ -227,7 +227,21 @@ export class ReviewCommentStore {
                 await checkPendingReply();
                 await fs.unlink(file);
             } else {
-                await fs.rename(temp, file);
+                // A Windows reader can briefly deny replacement. Keep the same
+                // revision lock and staged bytes; never unlink the old record.
+                const delays = [10, 30, 60, 100];
+                for (let attempt = 0; ; attempt++) {
+                    try {
+                        await fs.rename(temp, file);
+                        break;
+                    } catch (error) {
+                        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM' ||
+                            attempt >= delays.length) { throw error; }
+                    }
+                    await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+                    await checkCurrent();
+                    await checkPendingReply();
+                }
             }
             commit();
             // Agent writers do not take the extension's lock. A reply arriving after the
