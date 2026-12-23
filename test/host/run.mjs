@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
@@ -247,10 +248,58 @@ try {
     writeFileSync(primarySettingsPath, JSON.stringify({
         'files.watcherExclude': { 's4d-whole-workspace/watcher-excluded/**': true }
     }), { flag: 'wx' });
-    await runTests({
+    const prepare = {
         ...hostOptions,
         extensionTestsEnv: { ...hostOptions.extensionTestsEnv, DIFF_TRACKER_HOST_PHASE: 'prepare' }
-    });
+    };
+    if (process.platform === 'win32') {
+        // The direct-tracker suites use their own storage and mutate workspace
+        // membership and watcher hooks. Give them a separate process and two
+        // offline fixture roots, not a concurrent tracker in the recording Host.
+        const coverageRoot = path.join(tempRoot, 'coverage');
+        const primary = path.join(coverageRoot, path.basename(workspacePath));
+        const secondary = path.join(coverageRoot, path.basename(secondRoot));
+        const workspace = path.join(coverageRoot, 'coverage.code-workspace');
+        mkdirSync(coverageRoot);
+        // Keep the Unicode workspace name, but avoid Node 22's native
+        // recursive cpSync path on Windows. Finish both copies before launch.
+        await cp(workspacePath, primary, { recursive: true });
+        await cp(secondRoot, secondary, { recursive: true });
+        writeFileSync(workspace, JSON.stringify({ folders: [{ path: primary }, { path: secondary }] }));
+        const coverage = {
+            ...hostOptions,
+            launchArgs: [
+                workspace, `--user-data-dir=${path.join(coverageRoot, 'user-data')}`,
+                `--extensions-dir=${path.join(coverageRoot, 'extensions')}`,
+                '--locale=en', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'
+            ],
+            extensionTestsEnv: {
+                DIFF_TRACKER_HOST_PHASE: 'coverage',
+                DIFF_TRACKER_HOST_WORKSPACE: primary,
+                DIFF_TRACKER_HOST_SECOND_ROOT: secondary
+            }
+        };
+        // Both halves share the original wall-clock budget, including startup.
+        // Wait for both processes even on failure before touching either fixture.
+        const deadline = String(Date.now() + 150_000);
+        const coverageExited = path.join(coverageRoot, 'host-exited');
+        coverage.extensionTestsEnv.DIFF_TRACKER_HOST_DEADLINE = deadline;
+        prepare.extensionTestsEnv.DIFF_TRACKER_HOST_DEADLINE = deadline;
+        prepare.extensionTestsEnv.DIFF_TRACKER_HOST_COVERAGE_EXIT = coverageExited;
+        // Only the launcher observes process exit. A marker from the suite
+        // itself would still race the closing window during native Undo.
+        const results = await Promise.allSettled([
+            runTests(coverage).finally(() => mkdirSync(coverageExited)),
+            runTests(prepare)
+        ]);
+        const failures = results.filter(result => result.status === 'rejected');
+        if (failures.length) {
+            throw new AggregateError(failures.map(result => result.reason), 'Windows Extension Host scenario failed');
+        }
+    } else {
+        await runTests(prepare);
+    }
+    console.log('PASS Code Diff Tracker real Extension Host scenario');
 
     // runTests resolves only after the prepare VS Code process exits. Keep the
     // same workspace, user-data, extensions and dedicated session storage, and
