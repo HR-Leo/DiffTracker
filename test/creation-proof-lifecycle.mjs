@@ -109,6 +109,7 @@ export function registerCreationProofLifecycle(h,fixture) {
                 if(mode==='save-failure'){faults.set(path.join(storage.fsPath,'session-state.json'),{copy:Object.assign(new Error('Synthetic copy failure'),{code:'NoPermissions'})});}
                 gates[secondIndex].release();
                 const outcome=await restoration;
+                assert.equal(tracker.creationDirectoryPins.size, 0, 'restore must release creation handles even when blocked');
                 if(['stop','new-epoch','late-proof-budget','save-failure'].includes(mode)){
                     assert.equal(outcome,'blocked');assert.equal(tracker.getOriginalContent(known),'original');
                     if(mode==='new-epoch'){assert.equal(tracker.getOriginalContent(first),'new epoch baseline');}
@@ -190,6 +191,44 @@ async function inspectAndAttemptBlock(tracker,target){
  assert.equal(evidence.token,false);assert.equal(result.status,'conflict');assert.equal(doc.getText(),before);assert.equal(doc.isDirty,false);
 }
 
+if (process.platform === 'linux') {
+    test('CREATION-PROOF queued siblings share a handle until superseded or discarded', () => fixture(async ({tracker,dir}) => {
+        const a = Uri.file(path.join(dir, 'a.txt'));
+        const b = Uri.file(path.join(dir, 'b.txt'));
+        fs.writeFileSync(a.fsPath, 'a');
+        fs.writeFileSync(b.fsPath, 'b');
+        tracker.maxCreationDirectoryPins = 1;
+        tracker.queueRestoreEvent(a, 'create');
+        tracker.queueRestoreEvent(b, 'create');
+        tracker.queueRestoreEvent(b, 'change');
+        const [pin] = tracker.creationDirectoryPins.values();
+        assert.ok(pin);
+        fs.unlinkSync(a.fsPath);
+        tracker.queueRestoreEvent(a, 'delete');
+        assert.ok(fs.fstatSync(pin.fd).isDirectory(), 'a coalesced sibling still needs the same handle');
+        fs.unlinkSync(b.fsPath);
+        tracker.queueRestoreEvent(b, 'delete');
+        assert.throws(() => fs.fstatSync(pin.fd), {code:'EBADF'});
+
+        fs.writeFileSync(a.fsPath, 'new generation');
+        tracker.queueRestoreEvent(a, 'create');
+        const [fresh] = tracker.creationDirectoryPins.values();
+        assert.ok(fresh);
+        tracker.advanceEpoch();
+        assert.throws(() => fs.fstatSync(fresh.fd), {code:'EBADF'});
+    }));
+
+    test('CREATION-PROOF exhausted directory handles cannot authorize a destructive revert', () => fixture(async ({tracker,dir}) => {
+        const target = path.join(dir, 'unproven.txt');
+        fs.writeFileSync(target, 'preserve these bytes');
+        tracker.maxCreationDirectoryPins = 0;
+        tracker.queueRestoreEvent(Uri.file(target), 'create');
+        assert.equal(await tracker.drainRestoreEvents(tracker.sessionEpoch), true);
+        await inspectAndAttemptBlock(tracker, target);
+        assert.equal(fs.readFileSync(target, 'utf8'), 'preserve these bytes');
+    }));
+}
+
 test('CREATION-PROOF runtime: ancestor deletion revokes in-flight direct file-create proof',()=>fixture(async({tracker,dir})=>{
  const parent=path.join(dir,'parent');fs.mkdirSync(parent);
  const target=path.join(parent,'new.txt');
@@ -234,6 +273,15 @@ test(`CREATION-PROOF runtime control ${activity}`,()=>fixture(async({tracker,dir
     const creating=tracker.onExternalFileCreatedEvent(Uri.file(target));
     try{
         await bounded(gate.entered,'runtime control metadata');
+        if (process.platform === 'linux') {
+            // Even when the filesystem clock has advanced, verify that a
+            // same-tick replacement cannot recycle the live parent's inode.
+            const [pin] = tracker.creationDirectoryPins.values();
+            assert.ok(pin);
+            const held = fs.fstatSync(pin.fd, {bigint:true});
+            const current = fs.statSync(parent, {bigint:true});
+            assert.deepEqual([held.dev, held.ino], [current.dev, current.ino]);
+        }
         if(activity==='fresh-proof'||activity==='unnotified-ancestor'){
             fs.rmSync(parent,{recursive:true});
             if(activity==='fresh-proof'){tracker.dispatchExternalEvent(Uri.file(parent),'delete',tracker.sessionEpoch);}
@@ -247,6 +295,7 @@ test(`CREATION-PROOF runtime control ${activity}`,()=>fixture(async({tracker,dir
         }else if(activity==='stop'){tracker.stopRecording();}
         else{tracker.advanceEpoch();tracker.isRecording=false;tracker.unresolvedBaselineFiles.delete(target);tracker.postBaselineUnknownFiles.delete(target);tracker.fileSnapshots.set(target,'new epoch baseline');tracker.baselineExistingFiles.add(target);}
         gate.release();await creating;
+        assert.equal(tracker.creationDirectoryPins.size, 0, 'a settled file event must not keep its parent open');
         if(activity==='fresh-proof'||activity==='atomic-file'){assert.equal(tracker.getOriginalContent(target),'');assert.ok(tracker.getReviewToken(target));}
         else if(activity==='unnotified-ancestor'){await inspectAndAttemptBlock(tracker,target);}
         else if(activity==='pending-exclude'){

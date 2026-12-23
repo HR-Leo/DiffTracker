@@ -161,6 +161,8 @@ export function registerLegacyCreationProof(h,fixture){
         legacy(tracker);const root=path.join(dir,'observed-directory');fs.mkdirSync(root);
         await tracker.onExternalFileCreatedEvent(Uri.file(root));
         const old=tracker.importedDirectoryWatchers.get(root);assert.ok(old);
+        const liveWatches=()=>h.nativeDirectoryWatchers.filter(w=>w.active && w.directory===root);
+        const [originalWatch]=liveWatches();assert.ok(originalWatch);
         tracker.maxImportedDirectoryWatchers=1;
         if(replace){fs.rmSync(root,{recursive:true});fs.mkdirSync(root);}
         const child=path.join(root,'unproven.txt');fs.writeFileSync(child,'coarse directory observation without file creation');
@@ -170,6 +172,8 @@ export function registerLegacyCreationProof(h,fixture){
         assert.equal(tracker.getIsRecording(),true);
         assert.equal(tracker.importedDirectoryWatchers.size,1,'replacement consumes the existing watcher slot');
         assert.equal(tracker.importedDirectoryWatchers.get(root)===old,!replace);
+        assert.equal(liveWatches().length,1,'exactly one native watch remains active');
+        assert.equal(originalWatch.active,!replace,'the original native watch must retire on replacement only');
         assert.deepEqual(tracker.getSubtreeCoverageGaps(),[]);
         await unknown(tracker,child);
     }));

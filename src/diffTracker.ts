@@ -211,6 +211,7 @@ interface DirectoryObservation {
     settlePreparation: () => Promise<boolean>;
     beginProof: (directory: string) => void;
     budget: { remainingEntries: number };
+    created?: boolean;
 }
 
 const DEFERRED_RECHECK_REASON = 'The bounded Recheck replay left a deferred observation; original before-images are preserved and this target remains unverified.';
@@ -355,12 +356,39 @@ interface StartupEvent {
     kind: 'change' | 'create' | 'delete';
 }
 
+type CreationCheck = ((ancestor?: string) => boolean) & { release?: () => void };
+
 interface QueuedExternalEvent {
     uri: vscode.Uri;
     kind: StartupEvent['kind'];
     reconcileDirectory?: boolean;
     revoked?: boolean;
-    creationCurrent?: (ancestor?: string) => boolean;
+    creationCurrent?: CreationCheck;
+}
+
+// A queued create owns its physical witness until it is superseded, discarded
+// or transferred to replay. A coalesced change keeps the same witness.
+class RestoreEventQueue extends Map<string, QueuedExternalEvent> {
+    public set(key: string, event: QueuedExternalEvent): this {
+        const previous = this.get(key)?.creationCurrent;
+        if (previous !== event.creationCurrent) { previous?.release?.(); }
+        return super.set(key, event);
+    }
+
+    public delete(key: string): boolean {
+        this.get(key)?.creationCurrent?.release?.();
+        return super.delete(key);
+    }
+
+    public takeForReplay(event: QueuedExternalEvent, reconcileDirectory: boolean): void {
+        if (event.kind === 'create' && !reconcileDirectory) { super.delete(event.uri.fsPath); }
+        else { this.delete(event.uri.fsPath); }
+    }
+
+    public clear(): void {
+        for (const event of this.values()) { event.creationCurrent?.release?.(); }
+        super.clear();
+    }
 }
 
 interface RuntimeCreationPublication {
@@ -585,8 +613,10 @@ export class DiffTracker {
     private initialWatchBoundaryMonotonicNs?: bigint;
     private readonly startupTimestampSafetyMarginMs = 2000;
     private initialIgnoreEvents = new Map<string, StartupEvent>();
-    private restoreEvents = new Map<string, QueuedExternalEvent>();
+    private restoreEvents = new RestoreEventQueue();
     private activeQueuedCreations = new Set<QueuedExternalEvent>();
+    private readonly creationDirectoryPins = new Map<string, {fd: number; users: number}>();
+    private readonly maxCreationDirectoryPins = 256;
     private restoreDirectoryAttempts = new Map<string, number>();
     private restoreDirectoryBudget?: { remainingEntries: number };
     // Only same-session post-baseline notifications can be resolved by a later
@@ -746,6 +776,7 @@ export class DiffTracker {
         this.initialWatchBoundaryMonotonicNs = undefined;
         this.initialIgnoreEvents.clear();
         this.restoreEvents.clear();
+        for (const event of this.activeQueuedCreations) { event.creationCurrent?.release?.(); }
         this.activeQueuedCreations.clear();
         this.restoreDirectoryAttempts.clear();
         this.restoreDirectoryBudget = undefined;
@@ -757,6 +788,9 @@ export class DiffTracker {
         this.scanUncertainFiles.clear();
         for (const creation of this.activeCreations.values()) { creation.cancelled = true; }
         this.activeCreations.clear();
+        for (const job of this.directoryObservations.values()) {
+            for (const creation of job.creations.values()) { creation.current?.release?.(); }
+        }
         this.directoryObservations.clear();
         this.runtimeBaselinePublications.clear();
         this.activeExternalOperations.clear();
@@ -1028,7 +1062,7 @@ export class DiffTracker {
     private excludedDirectoryKinds = new Map<string, {epoch:number; workspaceRoot:string; parent:fs.BigIntStats}>();
     private directoryObservations = new Map<string, {
         directory: string; workspaceRoot: string; dirty: boolean; done: Promise<void>;
-        creations: Map<string, {identity:fs.BigIntStats;current?:()=>boolean}>; active: () => boolean; current: () => boolean;
+        creations: Map<string, {identity:fs.BigIntStats;current?:CreationCheck}>; active: () => boolean; current: () => boolean;
     }>();
     private runtimeBaselinePublications = new Set<Promise<boolean>>();
     private runtimeCreationPublications = new Map<string, RuntimeCreationPublication>();
@@ -1582,14 +1616,14 @@ export class DiffTracker {
                 const directory = reconcileDirectory && await this.isUntrackedDirectory(uri);
                 if (!this.isCurrentEpoch(epoch)) { return false; }
                 if (this.restoreEvents.get(uri.fsPath) !== event) { continue; }
-                this.restoreEvents.delete(uri.fsPath);
+                this.restoreEvents.takeForReplay(event, reconcileDirectory);
                 if (directory) {
                     if (this.isPathIgnored(uri,true)) { continue; }
                     if (this.restoringEpoch !== epoch && this.effectiveMonitoringScope.kind === 'configured') {
                         await this.reconcileDirectoryObservation(uri,epoch);
                         continue;
                     }
-                    if (!await this.reconcileQueuedDirectory(uri,epoch)) {
+                    if (!await this.reconcileQueuedDirectory(uri,epoch,false,kind === 'create')) {
                         if (this.restoringEpoch !== epoch) {
                             this.schedulePersistState();
                             return false;
@@ -1615,7 +1649,7 @@ export class DiffTracker {
         return this.isCurrentEpoch(epoch);
     }
 
-    private async reconcileQueuedDirectory(uri: vscode.Uri, epoch: number, observeStopped = false): Promise<boolean> {
+    private async reconcileQueuedDirectory(uri: vscode.Uri, epoch: number, observeStopped = false, created = false): Promise<boolean> {
         if (!this.isCurrentEpoch(epoch)) { return false; }
         const scope = this.effectiveMonitoringScope;
         const restoring = this.restoringEpoch;
@@ -1625,7 +1659,7 @@ export class DiffTracker {
         let legacyCurrent = () => true;
         if (scope.kind === 'legacyV3') {
             this.retainDirectoryPublicationUncertainty(uri.fsPath);
-            const context = this.captureFileCreationContext(uri,false,true);
+            const context = this.captureFileCreationContext(uri, {directory:true});
             try {
                 const identity=fs.lstatSync(uri.fsPath,{bigint:true});
                 legacyCurrent=()=>{
@@ -1659,7 +1693,7 @@ export class DiffTracker {
         // watch/scan/persist handoff without treating a directory signal as
         // proof that newly discovered children had an empty before-image.
         const observation: DirectoryObservation = {
-            current, budget, beginProof:()=>{},
+            current, budget, created, beginProof:()=>{},
             settlePreparation:async()=>{
                 if (!current()) { return false; }
                 const publications = await Promise.allSettled([...this.runtimeBaselinePublications]);
@@ -2232,7 +2266,7 @@ export class DiffTracker {
                     const reconcileDirectory = this.queuedEventNeedsObservation(event);
                     if (!this.isCurrentEpoch(epoch)) { break; }
                     if (this.restoreEvents.get(uri.fsPath) !== event) { continue; }
-                    this.restoreEvents.delete(uri.fsPath);
+                    this.restoreEvents.takeForReplay(event, reconcileDirectory);
                     if (reconcileDirectory && kind !== 'delete') {
                         if (await this.isUntrackedDirectory(uri)) {
                             if (this.isCurrentEpoch(epoch)) { await this.reconcileDirectoryObservation(uri,epoch); }
@@ -3008,14 +3042,52 @@ export class DiffTracker {
         }
     }
 
-    private captureFileCreationContext(uri: vscode.Uri, allowMissing = false, directory = false): ((ancestor?: string) => boolean) | undefined {
+    // On Linux a remove/mkdir pair in one filesystem tick can recycle both
+    // the inode and birthtime. Keep the original directory allocated only
+    // while a create notification can authorize an empty before-image.
+    private pinCreationDirectory(directory: string, identity: fs.BigIntStats): () => void {
+        const key = `${identity.dev}:${identity.ino}`;
+        let entry = this.creationDirectoryPins.get(key);
+        if (!entry) {
+            if (this.creationDirectoryPins.size >= this.maxCreationDirectoryPins) {
+                throw new Error('Directory creation proof capacity reached');
+            }
+            const fd = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+            try {
+                if (!this.supplementalIdentityMatches(fs.fstatSync(fd, {bigint:true}), identity)) {
+                    throw new Error('Directory changed before creation proof was acquired');
+                }
+            } catch (error) {
+                fs.closeSync(fd);
+                throw error;
+            }
+            entry = {fd, users:0};
+            this.creationDirectoryPins.set(key, entry);
+        }
+        entry.users++;
+        let released = false;
+        return () => {
+            if (released) { return; }
+            released = true;
+            if (--entry.users === 0) {
+                this.creationDirectoryPins.delete(key);
+                fs.closeSync(entry.fd);
+            }
+        };
+    }
+
+    private captureFileCreationContext(
+        uri: vscode.Uri,
+        options: { allowMissing?: boolean; directory?: boolean; pinParent?: boolean; createdDirectory?: fs.BigIntStats } = {}
+    ): CreationCheck | undefined {
+        const directory = options.directory || !!options.createdDirectory;
         const epoch=this.sessionEpoch,scope=this.effectiveMonitoringScope,generation=this.coverageGeneration;
         const folder=this.owningWorkspaceFolderForTraversal(uri.fsPath);
         if (!folder || this.isPathIgnored(uri) || this.validateResourceTarget(uri.fsPath)) { return undefined; }
         const parent=path.dirname(uri.fsPath),owner=folder.uri.toString();
         const fileTypeCurrent=():boolean => {
             try { const stat=fs.lstatSync(uri.fsPath);return directory ? stat.isDirectory() && !stat.isSymbolicLink() : stat.isFile(); }
-            catch(error) { return allowMissing && this.isFileNotFound(error); }
+            catch(error) { return !!options.allowMissing && this.isFileNotFound(error); }
         };
         try {
             const identity=fs.statSync(parent,{bigint:true});
@@ -3028,7 +3100,7 @@ export class DiffTracker {
                 ancestors.set(path.resolve(directory),ancestor);
                 if(path.resolve(directory)===path.resolve(folder.uri.fsPath)){break;}
             }
-            return (deletedAncestor?: string) => {
+            const check: CreationCheck = (deletedAncestor?: string) => {
                 if (!this.isCurrentEpoch(epoch) || this.effectiveMonitoringScope!==scope ||
                     this.coverageGeneration!==generation || (deletedAncestor && !ancestors.has(path.resolve(deletedAncestor))) || this.isPathIgnored(uri) ||
                     this.owningWorkspaceFolderForTraversal(uri.fsPath)?.uri.toString()!==owner) { return false; }
@@ -3037,6 +3109,11 @@ export class DiffTracker {
                         this.supplementalIdentityMatches(fs.statSync(directory,{bigint:true}),ancestor)); }
                 catch { return false; }
             };
+            if (process.platform === 'linux') {
+                if (options.createdDirectory) { check.release = this.pinCreationDirectory(uri.fsPath, options.createdDirectory); }
+                else if (options.pinParent) { check.release = this.pinCreationDirectory(parent, identity); }
+            }
+            return check;
         } catch { return undefined; }
     }
 
@@ -3051,6 +3128,7 @@ export class DiffTracker {
     private async replayQueuedCreation(event: QueuedExternalEvent, observeStopped = false): Promise<void> {
         const epoch = this.sessionEpoch;
         if (this.activeQueuedCreations.size >= this.maxScopePreflightEntries) {
+            event.creationCurrent?.release?.();
             await this.pauseRecordingForUnpersistableCoverage('In-flight file creation proof exceeded the bounded reconstruction allowance; original baselines are preserved.');
             return;
         }
@@ -3060,10 +3138,12 @@ export class DiffTracker {
         try { await this.onExternalFileCreated(event.uri,false,undefined,observeStopped,undefined,current); }
         finally {
             this.activeQueuedCreations.delete(event);
-            if (this.isCurrentEpoch(epoch) && !event.revoked && this.queuedEventNeedsObservation(event)) {
-                const queued = this.restoreEvents.get(event.uri.fsPath);
-                if (!queued || queued.kind === 'change') { this.queueRestoreEvent(event.uri,'change',true); }
-            }
+            try {
+                if (this.isCurrentEpoch(epoch) && !event.revoked && this.queuedEventNeedsObservation(event)) {
+                    const queued = this.restoreEvents.get(event.uri.fsPath);
+                    if (!queued || queued.kind === 'change') { this.queueRestoreEvent(event.uri,'change',true); }
+                }
+            } finally { event.creationCurrent?.release?.(); }
         }
     }
 
@@ -3075,7 +3155,7 @@ export class DiffTracker {
             // Host watchers can also report only a populated directory's create.
             // Classify before queueing: discovery and concurrent directory scans
             // consult this queue before the event itself reaches the drain.
-            creationCurrent=this.captureFileCreationContext(uri);
+            creationCurrent=this.captureFileCreationContext(uri, {pinParent:true});
             reconcileDirectory=!creationCurrent;
         }
         this.restoreEvents.set(uri.fsPath,{
@@ -4215,7 +4295,8 @@ export class DiffTracker {
         inheritedAbsence = false,
         preparationBudget: { remainingEntries: number } = { remainingEntries: this.maxScopePreflightEntries },
         traversalOwner?: vscode.WorkspaceFolder,
-        reuseHealthyOwners = false
+        reuseHealthyOwners = false,
+        renewImportedOwners = false
     ): Promise<void> {
         const pending = [root];
         const installed = new Map<string, { current: ImportedDirectoryWatch; previous?: ImportedDirectoryWatch }>();
@@ -4227,6 +4308,11 @@ export class DiffTracker {
                 if (this.isPathIgnored(vscode.Uri.file(directory), true)) { continue; }
                 // Watch before enumeration so later children cannot fall into the
                 // discovery gap. Empty and ignored-file-only directories count too.
+                if (renewImportedOwners) {
+                    // Never restore a retired watch if tree installation fails.
+                    this.importedDirectoryWatchers.get(directory)?.watcher.dispose();
+                    this.importedDirectoryWatchers.delete(directory);
+                }
                 const previous = this.importedDirectoryWatchers.get(directory);
                 if ((!reuseHealthyOwners || !this.canReuseSupplementalDirectoryOwner(directory,epoch)) &&
                     this.watchImportedDirectory(directory, epoch, inheritedAbsence)) {
@@ -11016,7 +11102,7 @@ export class DiffTracker {
             const filePath = uri.fsPath;
             if (uri.scheme !== 'file' || this.isPathIgnored(uri) ||
                 this.fileSnapshots.has(filePath) || this.unresolvedBaselineFiles.has(filePath) || this.opaqueBaselineFiles.has(filePath) || this.largeFileReminders.has(filePath)) { continue; }
-            const contextCurrent=this.captureFileCreationContext(uri,true);
+            const contextCurrent=this.captureFileCreationContext(uri, {allowMissing:true});
             if (await this.isUntrackedDirectory(uri)) { continue; }
             if (!this.isCurrentEpoch(epoch)) { return; }
             if (this.isPathIgnored(uri) || this.fileSnapshots.has(filePath) || this.unresolvedBaselineFiles.has(filePath) || this.opaqueBaselineFiles.has(filePath) || this.largeFileReminders.has(filePath)) { continue; }
@@ -11332,7 +11418,9 @@ export class DiffTracker {
         const previous = this.directoryObservations.get(root);
         if (previous?.active()) {
             if (creationIdentity && (previous.creations.has(uri.fsPath) || previous.creations.size < this.maxImportedDirectoryWatchers)) {
-                previous.creations.set(uri.fsPath, {identity:creationIdentity,current:this.captureFileCreationContext(uri,false,true)});
+                const current = this.captureFileCreationContext(uri, {createdDirectory:creationIdentity});
+                previous.creations.get(uri.fsPath)?.current?.release?.();
+                previous.creations.set(uri.fsPath, {identity:creationIdentity,current});
             }
             // Coalesce affected siblings at their common owned ancestor. Never
             // extend this bounded job across a nested workspace boundary.
@@ -11346,8 +11434,8 @@ export class DiffTracker {
         const generation = this.coverageGeneration;
         const policy = this.watcherCoverageRevision;
         const job = { directory: uri.fsPath, workspaceRoot: folder.uri.toString(), dirty: false, done: Promise.resolve(),
-            creations: new Map<string, {identity:fs.BigIntStats;current?:()=>boolean}>(creationIdentity
-                ? [[uri.fsPath, {identity:creationIdentity,current:this.captureFileCreationContext(uri,false,true)}]] : []),
+            creations: new Map<string, {identity:fs.BigIntStats;current?:CreationCheck}>(creationIdentity
+                ? [[uri.fsPath, {identity:creationIdentity,current:this.captureFileCreationContext(uri, {createdDirectory:creationIdentity})}]] : []),
             active: () => false, current: () => false };
         const active = (): boolean => this.isCurrentEpoch(epoch) && this.isRecording && this.externalWatcherEnabled &&
             this.directoryObservations.get(root) === job && this.effectiveMonitoringScope === scope &&
@@ -11448,6 +11536,7 @@ export class DiffTracker {
                 if (!job.dirty && publicationVersion === this.baselineCompletionVersion) { break; }
             }
         })().finally(() => {
+            for (const creation of job.creations.values()) { creation.current?.release?.(); }
             if (this.directoryObservations.get(root) === job) { this.directoryObservations.delete(root); }
         });
         return job.done;
@@ -11732,7 +11821,7 @@ export class DiffTracker {
             if (regularFile) {
                 // Direct and queued file notifications share revocation, owner
                 // identity and type checks across every asynchronous boundary.
-                await this.replayQueuedCreation({uri,kind:'create',creationCurrent:this.captureFileCreationContext(uri) ?? (()=>false)});
+                await this.replayQueuedCreation({uri,kind:'create',creationCurrent:this.captureFileCreationContext(uri, {pinParent:true}) ?? (()=>false)});
                 if (this.isCurrentEpoch(epoch) && this.pendingMonitoringScope && this.deferPendingScopeEvent(uri)) { return; }
                 if (this.isCurrentEpoch(epoch) && this.restoringEpoch===undefined && this.coverageRecheckEpoch===undefined &&
                     this.restoreEvents.has(filePath)) { await this.drainRestoreEvents(epoch); }
@@ -11901,7 +11990,15 @@ export class DiffTracker {
                     const importedPreparationBudget = directoryObservation?.budget ?? { remainingEntries: this.maxScopePreflightEntries };
                     let watchFailed = false;
                     let handoff: ImportedCoverageHandoff | undefined;
-                    try { await this.watchImportedTree(filePath, epoch, false, importedPreparationBudget,undefined,!!directoryObservation); }
+                    try {
+                        // A create can refer to a recycled Linux inode. Holding a
+                        // directory fd for the life of a watch would delay its
+                        // self-delete notification, so rebind on a fresh create.
+                        const renew = process.platform === 'linux' && this.effectiveMonitoringScope.kind === 'legacyV3' &&
+                            (directoryObservation ? !!directoryObservation.created : !scanEvent);
+                        await this.watchImportedTree(filePath, epoch, false, importedPreparationBudget, undefined,
+                            !!directoryObservation, renew);
+                    }
                     catch {
                         watchFailed = true;
                         failureReason = watcherFailureReason;
@@ -13247,10 +13344,10 @@ export class DiffTracker {
                     throw new Error('Restore context changed while classifying a directory notification');
                 }
                 if (this.restoreEvents.get(uri.fsPath) !== event) { continue; }
-                this.restoreEvents.delete(uri.fsPath);
+                this.restoreEvents.takeForReplay(event, reconcileDirectory);
                 if (directory) {
                     if (this.isPathIgnored(uri,true)) { continue; }
-                    if (!contextCurrent() || !await this.reconcileQueuedDirectory(uri,this.sessionEpoch,true)) {
+                    if (!contextCurrent() || !await this.reconcileQueuedDirectory(uri,this.sessionEpoch,true,kind === 'create')) {
                         throw new Error('Post-restore directory reconstruction could not be verified without inventing child before-images');
                     }
                 }
