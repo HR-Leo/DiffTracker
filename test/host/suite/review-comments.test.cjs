@@ -42,16 +42,45 @@ exports.run = async () => {
     const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
     const original = editor.document.getText();
     editor.selection = new vscode.Selection(1, 0, 1, 4);
-    // Only replace the interactive prompts. Use the registered commands,
-    // real controller, file watcher, storage and editor for the round trip.
-    let view;
-    const prompt = ReviewComments.prototype.input;
-    ReviewComments.prototype.input = async function () { view = this; return '补充实际例子'; };
-    try { await command('add'); } finally { ReviewComments.prototype.input = prompt; }
-    assert.ok(view, 'Add Review Comment must prompt for the selected text');
+    // Observe the real native thread created by the registered command.
+    let view, draft;
+    const add = ReviewComments.prototype.add;
+    const startDraft = async () => {
+        ReviewComments.prototype.add = async function () {
+            view = this;
+            draft = await add.call(this);
+        };
+        try { await command('add'); } finally { ReviewComments.prototype.add = add; }
+        assert.equal(draft.contextValue, 'diffTrackerDraft');
+        assert.equal(draft.collapsibleState, vscode.CommentThreadCollapsibleState.Expanded);
+        assert.equal(draft.comments[0].mode, vscode.CommentMode.Editing);
+        assert.equal(draft.canReply, false);
+    };
+    await startDraft();
+    assert.equal(editor.document.getText(draft.range), '需要修改');
+    const discarded = draft.comments[0];
+    discarded.body = '取消';
+    await command('cancelDraft', discarded);
+    await command('create', discarded);
+    assert.deepEqual((await view.store.load()).records, []);
+    await vscode.window.showTextDocument(editor.document);
+    editor.selection = new vscode.Selection(1, 0, 1, 4);
+    await startDraft();
+    const invalid = draft.comments[0];
+    let validationError;
+    view.report = error => { validationError = error; };
+    try { await command('create', invalid); } finally { delete view.report; }
+    assert.match(validationError.message, /16,000/);
+    assert.notEqual(draft.comments[0], invalid);
+    assert.equal(draft.comments[0].mode, vscode.CommentMode.Editing);
+    assert.deepEqual((await view.store.load()).records, []);
+    draft.comments[0].body = '补充实际例子';
+    await command('create', draft.comments[0]);
     const item = () => view.getChildren(view.getChildren()[0])[0];
     const first = item().record;
     const thread = view.threads.get(first.id);
+    assert.equal(thread, draft);
+    assert.equal(thread.contextValue, 'diffTrackerActive');
     assert.equal(vscode.env.language, process.env.EXPECTED_COMMENT_LOCALE);
     const zh = vscode.env.language === 'zh-cn';
     assert.equal(item().description, zh ? '待处理' : 'Open');
@@ -60,6 +89,26 @@ exports.run = async () => {
     assert.equal(first.file, '章节.tex');
     assert.equal(first.status, 'open');
     assert.equal(view.store.directory.startsWith(workspace + path.sep), false);
+    assert.equal(thread.comments[0].contextValue, 'diffTrackerUser');
+    await command('edit', item());
+    assert.equal(thread.comments[0].mode, vscode.CommentMode.Editing);
+    thread.comments[0].body = '不要保存';
+    await command('cancelEdit', thread.comments[0]);
+    assert.equal(thread.comments[0].body, '补充实际例子');
+    assert.equal(thread.comments[0].mode, vscode.CommentMode.Preview);
+    assert.equal(item().record.revision, first.revision);
+    await command('edit', thread.comments[0]);
+    thread.comments[0].body = ' \n ';
+    validationError = undefined;
+    view.report = error => { validationError = error; };
+    try { await command('saveEdit', thread.comments[0]); } finally { delete view.report; }
+    assert.match(validationError.message, /16,000/);
+    assert.equal(thread.comments[0].mode, vscode.CommentMode.Editing);
+    assert.equal(item().record.revision, first.revision);
+    await command('cancelEdit', thread.comments[0]);
+    assert.equal(thread.comments[0].body, '补充实际例子');
+    await command('edit', thread.comments[0]);
+    const editing = thread.comments[0];
     await fs.writeFile(path.join(view.store.directory, first.replyFile),
         JSON.stringify({ status: 'review', body: '已补充例子' }));
     const deadline = Date.now() + 10000;
@@ -67,9 +116,29 @@ exports.run = async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.equal(thread.comments[1]?.body, '已补充例子');
+    assert.equal(thread.comments[1].contextValue, undefined);
+    assert.equal(thread.comments[0], editing);
+    let editError;
+    view.report = error => { editError = error; };
+    editing.body = '旧版本的编辑';
+    try { await command('saveEdit', editing); } finally { delete view.report; }
+    assert.match(editError.message, /changed/);
+    assert.equal(thread.comments[0].mode, vscode.CommentMode.Editing);
+    assert.equal(thread.comments[0].body, '旧版本的编辑');
+    await command('cancelEdit', thread.comments[0]);
+    assert.equal(thread.comments[0].body, '补充实际例子');
+    await command('edit', thread.comments[0]);
+    thread.comments[0].body = '补充实际例子\n保留公式';
+    await command('saveEdit', thread.comments[0]);
+    assert.equal(item().record.messages[0].body, '补充实际例子\n保留公式');
+    assert.equal(thread.comments[1].body, '已补充例子');
     assert.equal(item().record.status, 'review');
     assert.equal(thread.label, `${first.id} · ${zh ? '待审阅' : 'Review'}`);
     await command('submit', { thread, text: '再简洁一些' });
+    await command('edit', thread.comments[2]);
+    thread.comments[2].body = '再简洁一点';
+    await command('saveEdit', thread.comments[2]);
+    assert.equal(item().record.messages[2].body, '再简洁一点');
     assert.equal(item().record.status, 'reopened');
     await command('resolve', item());
     assert.equal(thread.state, vscode.CommentThreadState.Resolved);
@@ -140,8 +209,9 @@ exports.run = async () => {
     assert.equal(await vscode.commands.executeCommand('diffTracker._testOriginalContent', deleted), deletedText,
         `baseline before-image missing: ${JSON.stringify({ paths: proof.retainedReviewPaths, gaps: proof.coverageGaps, unknown: proof.unknownReviewPaths })}`);
     deletedEditor.selection = new vscode.Selection(0, 0, 0, 9);
-    view.input = async () => 'Keep this conversation';
-    try { await command('add'); } finally { delete view.input; }
+    await startDraft();
+    draft.comments[0].body = 'Keep this conversation';
+    await command('create', draft.comments[0]);
     const removed = item().record;
     assert.equal(removed.file, 'deleted-directory/nested/deleted.tex');
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
@@ -207,5 +277,5 @@ exports.run = async () => {
     assert.equal((await view.store.load()).records.length, 0);
     await assert.rejects(fs.stat(deleted), { code: 'ENOENT' });
     console.log('PASS real host deleted-source conversation, missing-ancestor check and recorded deletion Webview');
-    console.log(`PASS real host comment creation, agent watch, reply, resolve, navigation, reattachment and deletion (${vscode.env.language})`);
+    console.log(`PASS real host inline creation, editing, cancellation, validation, stale edit, agent watch, reply, resolve, navigation, reattachment and deletion (${vscode.env.language})`);
 };

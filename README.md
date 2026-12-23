@@ -107,11 +107,13 @@ When stopped, opening Side-by-Side Diff uses a read-only Review Snapshot. Alread
 
 ## Local review comments
 
-1. In a trusted local workspace, select text in a file such as a `.tex` chapter. Right-click **Add Review Comment** or press **Alt+C**. Repeat across files. Adding a comment leaves the source untouched and works with recording stopped.
+1. In a trusted local workspace, select text in a file such as a `.tex` chapter. Right-click **Add Review Comment** or press **Alt+C**. Type below the selection and press **Enter** for a new line. Click **Add Comment** or press **Ctrl+Enter** (**⌘+Enter** on macOS) to save. Click **Cancel** to discard the draft. Adding a comment leaves the source untouched and works with recording stopped.
 2. Open **Code Diff Tracker → Comments**. Select a comment to highlight the passage and read the thread. Use the filter to see **Open**, **Discuss**, **Review**, **Reopened** or **Resolved** comments.
 3. Save the files. To review subsequent edits, check that recording is running and covers those files before giving an agent the task. **Copy Agent Instructions** copies the folder path and IDs of all Open and Reopened threads across files, regardless of the filter. Paste the instructions into an agent that can access that folder. The extension does not call an AI service.
 4. Agent replies appear automatically. Use **Refresh Comments** if needed. **Discuss** means the agent has a question. **Review** means its response is ready. Right-click a comment and choose **Review File Changes** for the file's recorded diff. Reply inline or in the tree to reopen the conversation. **Resolve Comment** and **Reopen Comment** are independent of Keep and Revert.
 5. To permanently remove a thread, right-click it in **Comments** and choose **Delete Comment**, or click the trash icon in its inline header. Confirming deletes the comment and all replies. This cannot be undone. Source files and recorded changes are unaffected. Use **Resolve Comment** to keep the history.
+
+Hover over your own comment or reply and click the pencil to edit it inline. To edit the first message, you can also right-click the thread in **Comments** and choose **Edit Comment**. Click **Save** or press **Ctrl+Enter** to apply the edit, or **Cancel** to restore the original. Editing preserves thread status and replies. Agent messages are read-only. Reattach a detached thread before editing it.
 
 The extension looks for the selected text and uses surrounding text to distinguish repeated passages. If the passage was rewritten or cannot be identified, open the comment to read the original and replies, select the new passage in the same file, then right-click the comment and choose **Reattach to Selection**. File renames and mapping comments to individual diff blocks are not supported.
 
