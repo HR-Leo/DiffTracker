@@ -1320,7 +1320,7 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
     },'rules',[{scope:'all',pattern:'/.vscode/'}]));
 
     for(const change of ['included-parent-delete','monitored-identity'])
-    test(`EXCLUDES unrelated Apply must retain ${change} events through commit`,()=>fixture(async({tracker,dir})=>{
+    test(`EXCLUDES unrelated Apply must retain ${change} events through commit${change === 'monitored-identity' ? ' (symlink)' : ''}`,()=>fixture(async({tracker,dir})=>{
         const parent=path.join(dir,'ignored');fs.mkdirSync(parent);
         const target=change==='included-parent-delete'?path.join(parent,'child.txt'):path.join(dir,'monitored.txt');
         fs.writeFileSync(target,'original');
@@ -1331,10 +1331,8 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
         const candidate=validateAndCanonicalizeScope({...initial,excludes:[{scope:'all',pattern:'/noise/'}]},initial.roots).scope;
         const outside=path.join(path.dirname(dir),'outside-identity.txt');
         if(change==='monitored-identity'){
+            h.requireSymlink(target, path.join(dir, 'symlink-probe'));
             fs.writeFileSync(outside,'outside content');
-            const probe=path.join(dir,'symlink-probe');
-            try{fs.symlinkSync(outside,probe);fs.unlinkSync(probe);}
-            catch(error){if(['EPERM','EACCES'].includes(error.code)){console.log('SKIP monitored-identity requires filesystem symlink permission');return;}throw error;}
         }
         const copy=vscode.workspace.fs.copy;let injected=false;
         vscode.workspace.fs.copy=async(...args)=>{
@@ -1352,14 +1350,12 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
         }finally{vscode.workspace.fs.copy=copy;fs.rmSync(outside,{force:true});}
     }));
 
-    test('PR60 REVIEW identity uncertainty cannot discard a transient monitored replacement during Apply',()=>fixture(async({tracker,dir,scope})=>{
+    test('PR60 REVIEW identity uncertainty cannot discard a transient monitored replacement during Apply (symlink)',()=>fixture(async({tracker,dir,scope})=>{
         const target=path.join(dir,'src','a.ts'),outside=path.join(dir,'transient-identity.txt');
         fs.mkdirSync(path.dirname(target));
         fs.mkdirSync(path.join(dir,'.vscode'));fs.writeFileSync(path.join(dir,'.vscode','settings.json'),'{}');
         fs.writeFileSync(target,'original');fs.writeFileSync(outside,'outside bytes');
-        const probe=path.join(dir,'identity-probe');
-        try{fs.symlinkSync(outside,probe);fs.unlinkSync(probe);}
-        catch(error){fs.rmSync(outside,{force:true});if(['EPERM','EACCES'].includes(error.code)){console.log('SKIP transient identity requires symlink permission');return;}throw error;}
+        h.requireSymlink(outside, path.join(dir, 'identity-probe'));
         assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status,'applied');
         const candidate=validateAndCanonicalizeScope({...scope,excludes:[...scope.excludes,{scope:'all',pattern:'/noise/'}]},scope.roots).scope;
         const copy=vscode.workspace.fs.copy;let injected=false;
@@ -1380,12 +1376,10 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
     },'wholeWorkspace',[{scope:'all',pattern:'/.vscode/'}]));
 
     for(const phase of ['pending','preflight'])
-    test(`PR60 REVIEW ${phase} preserves uncertain identity evidence outside actual exclusions`,()=>fixture(async({tracker,dir,scope})=>{
+    test(`PR60 REVIEW ${phase} preserves uncertain identity evidence outside actual exclusions (symlink)`,()=>fixture(async({tracker,dir,scope})=>{
         const target=path.join(dir,'src','a.ts'),surrogate=path.join(dir,'surrogate.txt');
         fs.mkdirSync(path.dirname(target));fs.writeFileSync(target,'original');fs.writeFileSync(surrogate,'surrogate');
-        const probe=path.join(dir,'identity-probe');
-        try{fs.symlinkSync(surrogate,probe);fs.unlinkSync(probe);}
-        catch(error){if(['EPERM','EACCES'].includes(error.code)){console.log('SKIP identity event requires symlink permission');return;}throw error;}
+        h.requireSymlink(surrogate, path.join(dir, 'identity-probe'));
         const other=path.join(dir,'other.txt');fs.writeFileSync(other,'original other');
         assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status,'applied');
         const replace=async()=>{

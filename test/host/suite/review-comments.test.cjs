@@ -5,6 +5,26 @@ const vscode = require('vscode');
 const { ReviewComments } = require('../../../out/reviewComments.js');
 const { WebviewDiffPanel } = require('../../../out/webviewDiffPanel.js');
 
+async function checkMissingDescendant(view, record, workspace, outside, type) {
+    const redirect = path.join(workspace, 'redirect');
+    const kind = type === 'junction' ? 'junction' : 'directory symlink';
+    try {
+        await fs.symlink(outside, redirect, type);
+    } catch (error) {
+        if (process.platform !== 'win32' || type !== 'dir' || !['EPERM', 'EACCES'].includes(error.code)) {
+            throw error;
+        }
+        console.log(`SKIP real host ${kind} creation denied: ${error.code}`);
+        return;
+    }
+    try {
+        await assert.rejects(view.checkedPath({ ...record, file: 'redirect/missing.tex' }), /outside the workspace/);
+    } finally {
+        await fs.unlink(redirect);
+    }
+    console.log(`PASS real host rejects missing descendant under external ${kind}`);
+}
+
 exports.run = async () => {
     const extension = vscode.extensions.getExtension('lengmh.code-diff-tracker');
     await extension.activate();
@@ -167,14 +187,12 @@ exports.run = async () => {
     await assert.rejects(view.checkedPath({ ...removed, file: '../outside.tex' }), /workspace folder/);
     const checked = await view.checkedPath(removed);
     assert.equal(checked.exists, false);
-    if (process.platform !== 'win32') {
-        // Missing descendant of a symlink to outside the monitored workspace
-        // must not be mistaken for a contained deleted-file path.
-        const outside = path.join(path.dirname(workspace), 'outside');
-        await fs.mkdir(outside);
-        await fs.symlink(outside, path.join(workspace, 'redirect'));
-        await assert.rejects(view.checkedPath({ ...removed, file: 'redirect/missing.tex' }), /outside the workspace/);
-        await fs.unlink(path.join(workspace, 'redirect'));
+    // A missing descendant must not hide a redirect outside the workspace.
+    const outside = path.join(path.dirname(workspace), 'outside');
+    await fs.mkdir(outside);
+    await checkMissingDescendant(view, removed, workspace, outside, 'dir');
+    if (process.platform === 'win32') {
+        await checkMissingDescendant(view, removed, workspace, outside, 'junction');
     }
     panel.dispose();
     const liveEditor = await vscode.window.showTextDocument(vscode.Uri.file(file));
