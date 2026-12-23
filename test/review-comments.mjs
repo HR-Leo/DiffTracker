@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -117,6 +117,50 @@ test('delete refuses invalid IDs, stale confirmations, competing writes and unre
     assert.equal(await readFile(threadPath, 'utf8'), before);
     assert.deepEqual((await readdir(directory)).sort(), [`${a.id}.json`, next.replyFile].sort());
 });
+
+for (const scenario of process.platform === 'win32'
+    ? ['transient', 'persistent', 'changed', 'reply', 'other-error'] : ['persistent']) {
+    test(`comment replacement handles Windows sharing errors safely: ${scenario}`, async t => {
+        const { store, directory, create, write } = await fixture(t);
+        const record = await create();
+        const file = `${record.id}.json`;
+        const target = path.join(directory, file);
+        const external = { ...record, revision: 2, status: 'resolved' };
+        delete external.replyFile;
+        const reply = { status: 'review', body: 'arrived during replacement' };
+        const rename = fs.rename;
+        let attempts = 0;
+        fs.rename = async (from, to) => {
+            if (to !== target) { return rename(from, to); }
+            attempts++;
+            if (attempts === 1 && scenario === 'changed') { await write(file, external); }
+            if (attempts === 1 && scenario === 'reply') { await write(record.replyFile, reply); }
+            if (attempts > 1 && scenario !== 'persistent') { return rename(from, to); }
+            throw Object.assign(new Error('replacement denied'), { code: scenario === 'other-error' ? 'EIO' : 'EPERM' });
+        };
+        try {
+            const update = store.reply(record, 'one new message');
+            if (scenario === 'transient') {
+                const saved = await update;
+                assert.equal(attempts, 2);
+                assert.equal(saved.revision, 2);
+                assert.deepEqual(saved.messages.map(message => message.body), ['请具体说明', 'one new message']);
+                assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), saved);
+                return;
+            }
+            if (scenario === 'changed') { await assert.rejects(update, /conversation changed/); }
+            else if (scenario === 'reply') {
+                await assert.rejects(update, /reply is pending/);
+                assert.deepEqual(JSON.parse(await readFile(path.join(directory, record.replyFile), 'utf8')), reply);
+            } else { await assert.rejects(update, { code: scenario === 'other-error' ? 'EIO' : 'EPERM' }); }
+            if (scenario === 'persistent' && process.platform === 'win32') {
+                assert.ok(attempts > 1 && attempts <= 5);
+            } else { assert.equal(attempts, 1); }
+            const expected = scenario === 'changed' ? external : record;
+            assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), expected);
+        } finally { fs.rename = rename; }
+    });
+}
 
 const storeModule = fileURLToPath(new URL('../out/reviewCommentStore.js', import.meta.url));
 const writer = `
