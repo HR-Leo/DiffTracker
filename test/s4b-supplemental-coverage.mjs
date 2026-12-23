@@ -936,6 +936,13 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         const gate = h.pause(target, 'read');
         let reading = false;
         gate.entered.then(() => { reading = true; });
+        let cleared = 0;
+        let limited = false;
+        const changes = tracker.onDidTrackChanges(() => {
+            const next = tracker.getSubtreeCoverageGaps().length > 0;
+            if (limited && !next) { cleared++; }
+            limited = next;
+        });
         const notify = () => parent.listener('change', 'child');
         const interval = setInterval(notify, 50);
         try {
@@ -943,12 +950,22 @@ export function registerS4BSupplementalCoverage(h, fixture) {
             await h.waitUntil(() => reading, 3500);
             assert.ok(tracker.getSubtreeCoverageGaps().some(gap => gap.targetPath === child),
                 'a deadline may start verification but cannot certify coverage');
+            clearInterval(interval);
+            gate.release();
+            // One more notification within the same burst can follow an
+            // otherwise successful deadline-triggered scan.
+            await delay(80);
+            fs.writeFileSync(target, 'last write of the burst');
+            notify();
+            await h.waitUntil(() => tracker.directoryObservations.size === 0 && !tracker.getSubtreeCoverageGaps().length);
+            assert.equal(cleared, 1, 'do not publish a short Full interval in the middle of the burst');
+            assert.equal(tracker.getTrackedChange(target)?.currentContent, 'last write of the burst');
+            assert.equal(tracker.getOriginalContent(target), 'before');
         } finally {
             clearInterval(interval);
             gate.release();
+            changes.dispose();
         }
-        await h.waitUntil(() => tracker.directoryObservations.size === 0);
-        assert.deepEqual(tracker.getSubtreeCoverageGaps(), []);
     }, 'rules'));
 
     for (const interruption of ['dirty', 'watcher', 'stop']) test(`Issue #80 ${interruption} during a directory burst cannot publish normal coverage`, () => fixture(async ({tracker,dir}) => {

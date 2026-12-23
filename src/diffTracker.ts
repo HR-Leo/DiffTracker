@@ -208,6 +208,7 @@ interface ImportedCoverageHandoff {
 interface DirectoryObservation {
     interruptedHandoffPath?: string;
     onActivity?: () => void;
+    confirmQuiet?: () => Promise<void>;
     current: () => boolean;
     settlePreparation: () => Promise<boolean>;
     beginProof: (directory: string) => void;
@@ -11491,24 +11492,25 @@ export class DiffTracker {
             // The gap is already visible. For an existing live owner, batch
             // repeated directory notifications before spending a proof pass.
             // New ownership, explicit creations and recovery must not wait.
-            if (trigger === 'live-change' && active() && this.canReuseSupplementalDirectoryOwner(uri.fsPath, epoch)) {
-                await new Promise<void>(resolve => {
-                    const quietMs = 180;
-                    const finish = () => {
-                        clearTimeout(quiet);
-                        clearTimeout(deadline);
-                        job.settleSignal = undefined;
-                        resolve();
-                    };
-                    const deadline = setTimeout(finish, 1500);
-                    let quiet = setTimeout(finish, quietMs);
-                    job.settleSignal = repeat => {
-                        if (!repeat) { finish(); return; }
-                        clearTimeout(quiet);
-                        quiet = setTimeout(finish, quietMs);
-                    };
-                });
-            }
+            const quietMs = 180;
+            const waitForBurst = () => new Promise<boolean>(resolve => {
+                const finish = (deadlineReached: boolean) => {
+                    clearTimeout(quiet);
+                    clearTimeout(deadline);
+                    job.settleSignal = undefined;
+                    resolve(deadlineReached);
+                };
+                const deadline = setTimeout(() => finish(true), 1500);
+                let quiet = setTimeout(() => finish(false), quietMs);
+                job.settleSignal = repeat => {
+                    if (!repeat) { finish(false); return; }
+                    clearTimeout(quiet);
+                    quiet = setTimeout(() => finish(false), quietMs);
+                };
+            });
+            const canBatch = () => trigger === 'live-change' && job.directory === uri.fsPath &&
+                job.creations.size === 0 && active() && this.canReuseSupplementalDirectoryOwner(uri.fsPath, epoch);
+            let deadlineReached = canBatch() && await waitForBurst();
             const budget = { remainingEntries: this.maxScopePreflightEntries };
             const settlePreparation = async (directory?: string): Promise<boolean> => {
                 if (!active() || (directory !== undefined && job.directory !== directory) || this.persistenceFailed) { return false; }
@@ -11573,6 +11575,7 @@ export class DiffTracker {
                 let proofBegan=false;
                 const observation: DirectoryObservation = { current: observationCurrent,
                     settlePreparation: () => settlePreparation(directory), budget,
+                    confirmQuiet: deadlineReached ? () => new Promise(resolve => setTimeout(resolve, quietMs)) : undefined,
                     beginProof: target => {
                         if (target === directory) {
                             proofBegan=true;
@@ -11591,6 +11594,11 @@ export class DiffTracker {
                 if (proofBegan && !supersededHandoff) { proofs++; }
                 else { interruptedPreparation(directory, preparationVersion); }
                 if (!job.dirty && publicationVersion === this.baselineCompletionVersion) { break; }
+                // If activity interrupted a forced proof, batch the remaining
+                // burst before using the one follow-up. Never add proof passes.
+                if (proofBegan && !supersededHandoff && proofs === 1 && deadlineReached && canBatch()) {
+                    deadlineReached = await waitForBurst();
+                }
             }
         })().finally(() => {
             for (const creation of job.creations.values()) { creation.current?.release?.(); }
@@ -12169,6 +12177,13 @@ export class DiffTracker {
                             );
                         }
                     } else if (creationIsCurrent()) {
+                        // A forced scan can finish between two notifications. It
+                        // is not a quiet boundary: require the same live handoff
+                        // to survive a quiet interval before retiring the gap.
+                        if (directoryObservation?.confirmQuiet && handoff?.stillCurrent()) {
+                            await directoryObservation.confirmQuiet();
+                            if (!creationIsCurrent()) { return; }
+                        }
                         // Persistence can yield to native failures or lifecycle
                         // changes. Validate again at the actual release boundary.
                         if (handoff && !handoff.stillCurrent(directoryObservation?.onActivity)) {
