@@ -608,13 +608,25 @@ module.exports = async function runExtensionHostScenario() {
         console.log('PASS HOST-NATIVE-BASELINE virtual baseline documents cannot impersonate file: working documents');
 
         // Whole-file WorkspaceEdit/save participates in native editor Undo/Redo.
+        if (process.platform === 'win32') {
+            // The other Host can still own focus. Keep the original shared
+            // deadline, but do not dispatch editor commands across two windows.
+            const coverageExited = process.env.DIFF_TRACKER_HOST_COVERAGE_EXIT;
+            assert.ok(coverageExited, 'the launcher must signal coverage process exit');
+            await until('coverage Host exit before native Undo', () => fs.existsSync(coverageExited),
+                Number(process.env.DIFF_TRACKER_HOST_DEADLINE) - Date.now());
+        }
         await write('existing.txt', 'whole changed\n');
         await untilStable('whole-file pending review', () => pending('existing.txt'));
         const wholeRevert = await vscode.commands.executeCommand('diffTracker._testRevertFile', uri('existing.txt').fsPath);
         assert.equal(wholeRevert.status, 'success', wholeRevert.reason);
         assert.equal(await read('existing.txt'), 'base\n');
         const existingDocument = await vscode.workspace.openTextDocument(uri('existing.txt'));
-        await vscode.window.showTextDocument(existingDocument);
+        await vscode.window.showTextDocument(existingDocument, { preserveFocus: false, preview: false });
+        await until('active editor for native Undo', () => vscode.window.activeTextEditor?.document === existingDocument);
+        assert.equal(existingDocument.getText(), 'base\n');
+        console.log('HOST-NATIVE-UNDO ready', JSON.stringify({ focused: vscode.window.state.focused,
+            dirty: existingDocument.isDirty, version: existingDocument.version }));
         await vscode.commands.executeCommand('undo');
         await until('native whole-file Undo', () => existingDocument.getText() === 'whole changed\n');
         await untilStable('review refresh after native whole-file Undo', () => pending('existing.txt'));

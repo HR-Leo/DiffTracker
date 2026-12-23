@@ -171,7 +171,7 @@ test('S4 settings are seeded after Native exits and restores its files, before t
         import fs from 'node:fs';
         import path from 'node:path';
         let coverage;
-        let prepared = false;
+        let coverageExit;
         export async function runTests(options) {
             const env = options.extensionTestsEnv;
             const separateComments = path.basename(options.extensionTestsPath) === 'review-comments.test.cjs';
@@ -248,7 +248,8 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 coverage = options;
                 if (process.env.DT_FIXTURE_FAIL_COVERAGE === '1') { throw new Error('coverage failed deliberately'); }
                 await new Promise(resolve => setImmediate(resolve));
-                assert.ok(prepared, 'both Hosts must be launched before either is awaited');
+                assert.ok(coverageExit, 'both Hosts must be launched before either is awaited');
+                assert.equal(fs.existsSync(coverageExit), false, 'coverage has not exited yet');
             } else if (phase === 'prepare') {
                 if (process.platform === 'win32') {
                     const other = coverage.extensionTestsEnv;
@@ -260,8 +261,10 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                         assert.ok(location(coverage) && location(options));
                         assert.notEqual(location(coverage), location(options));
                     }
-                    prepared = true;
+                    coverageExit = env.DIFF_TRACKER_HOST_COVERAGE_EXIT;
+                    assert.ok(coverageExit);
                     await new Promise(resolve => setImmediate(resolve));
+                    assert.equal(fs.statSync(coverageExit).isDirectory(), true, 'signal coverage exit even on failure');
                 }
                 assert.equal(fs.existsSync(path.join(workspace, 'native-opaque.bin')), false,
                     'Native fixture cleanup must finish first');

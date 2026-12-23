@@ -282,10 +282,16 @@ try {
         // Both halves share the original wall-clock budget, including startup.
         // Wait for both processes even on failure before touching either fixture.
         const deadline = String(Date.now() + 150_000);
-        const results = await Promise.allSettled([coverage, prepare].map(options => {
-            options.extensionTestsEnv.DIFF_TRACKER_HOST_DEADLINE = deadline;
-            return runTests(options);
-        }));
+        const coverageExited = path.join(coverageRoot, 'host-exited');
+        coverage.extensionTestsEnv.DIFF_TRACKER_HOST_DEADLINE = deadline;
+        prepare.extensionTestsEnv.DIFF_TRACKER_HOST_DEADLINE = deadline;
+        prepare.extensionTestsEnv.DIFF_TRACKER_HOST_COVERAGE_EXIT = coverageExited;
+        // Only the launcher observes process exit. A marker from the suite
+        // itself would still race the closing window during native Undo.
+        const results = await Promise.allSettled([
+            runTests(coverage).finally(() => mkdirSync(coverageExited)),
+            runTests(prepare)
+        ]);
         const failures = results.filter(result => result.status === 'rejected');
         if (failures.length) {
             throw new AggregateError(failures.map(result => result.reason), 'Windows Extension Host scenario failed');
