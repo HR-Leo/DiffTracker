@@ -306,6 +306,27 @@
         "category": "Code Diff Tracker"
       },
       {
+        "command": "diffTracker.comments.create",
+        "title": "%command.comments.create%"
+      },
+      {
+        "command": "diffTracker.comments.cancelDraft",
+        "title": "%command.comments.cancelDraft%"
+      },
+      {
+        "command": "diffTracker.comments.edit",
+        "title": "%command.comments.edit%",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "diffTracker.comments.saveEdit",
+        "title": "%command.comments.saveEdit%"
+      },
+      {
+        "command": "diffTracker.comments.cancelEdit",
+        "title": "%command.comments.cancelEdit%"
+      },
+      {
         "command": "diffTracker.comments.copyInstructions",
         "title": "%command.comments.copyInstructions%",
         "category": "Code Diff Tracker",
@@ -662,6 +683,35 @@
       }
     ],
     "menus": {
+      "comments/comment/title": [
+        {
+          "command": "diffTracker.comments.edit",
+          "when": "comment == diffTrackerUser",
+          "group": "inline@1"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "diffTracker.comments.saveEdit",
+          "when": "comment == diffTrackerUser",
+          "group": "navigation@1"
+        },
+        {
+          "command": "diffTracker.comments.cancelEdit",
+          "when": "comment == diffTrackerUser",
+          "group": "navigation@2"
+        },
+        {
+          "command": "diffTracker.comments.create",
+          "when": "comment == diffTrackerDraft",
+          "group": "navigation@1"
+        },
+        {
+          "command": "diffTracker.comments.cancelDraft",
+          "when": "comment == diffTrackerDraft",
+          "group": "navigation@2"
+        }
+      ],
       "comments/commentThread/context": [
         {
           "command": "diffTracker.comments.submit",
@@ -687,6 +737,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "diffTracker.comments.edit",
+          "when": "view == diffTracker.commentsView && (viewItem == reviewComment || viewItem == reviewCommentResolved)",
+          "group": "navigation@0"
+        },
         {
           "command": "diffTracker.comments.reply",
           "when": "view == diffTracker.commentsView && viewItem == reviewComment",
@@ -974,6 +1029,11 @@
         }
       ],
       "commandPalette": [
+        { "command": "diffTracker.comments.create", "when": "false" },
+        { "command": "diffTracker.comments.cancelDraft", "when": "false" },
+        { "command": "diffTracker.comments.edit", "when": "false" },
+        { "command": "diffTracker.comments.saveEdit", "when": "false" },
+        { "command": "diffTracker.comments.cancelEdit", "when": "false" },
         { "command": "diffTracker.comments.submit", "when": "false" },
         { "command": "diffTracker.comments.reply", "when": "false" },
         { "command": "diffTracker.comments.resolve", "when": "false" },

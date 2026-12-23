@@ -28,7 +28,7 @@ export interface ReviewComment {
 const idPattern = /^C[a-f0-9]{8}$/;
 const maxBytes = 256 * 1024;
 export const documentDigest = (text: string) => createHash('sha256').update(text).digest('hex');
-const validBody = (body: unknown): body is string =>
+export const validBody = (body: unknown): body is string =>
     typeof body === 'string' && body.length <= 16000 && !!body.trim();
 
 export function captureAnchor(text: string, start: number, end: number): Anchor {
@@ -290,6 +290,21 @@ export class ReviewCommentStore {
 
     reply(record: ReviewComment, body: string) {
         return this.advance(record, 'reopened', { author: 'user', body: body.trim() });
+    }
+
+    async edit(record: ReviewComment, index: number, body: string) {
+        if (!Number.isInteger(index) || record.messages[index]?.author !== 'user') {
+            throw new Error('You can only edit your own comments.');
+        }
+        if (!validBody(body)) { throw new Error('Enter 1 to 16,000 characters.'); }
+        const text = body.trim();
+        if (record.messages[index].body === text) { return record; }
+        const messages = record.messages.slice();
+        messages[index] = { author: 'user', body: text };
+        const revision = record.revision + 1;
+        return this.write({
+            ...record, messages, revision, replyFile: expectedReply(record.id, revision, record.status)
+        }, record);
     }
 
     setResolved(record: ReviewComment, resolved: boolean) {

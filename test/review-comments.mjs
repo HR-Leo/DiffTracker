@@ -71,6 +71,37 @@ test('multiple threads, import once across restarts, discuss, reply, review and 
     assert.notEqual(reattached.replyFile, reopened.replyFile);
 });
 
+test('editing preserves the anchor, replies and status and invalidates previous reply targets', async t => {
+    const { store, directory, create, write } = await fixture(t);
+    const a = await create();
+    assert.equal(await store.edit(a, 0, ' 请具体说明 '), a);
+    const edited = await store.edit(a, 0, '第一行\n第二行');
+    assert.equal(edited.revision, a.revision + 1);
+    assert.equal(edited.status, 'open');
+    assert.notEqual(edited.replyFile, a.replyFile);
+    assert.equal(a.messages[0].body, '请具体说明');
+    await assert.rejects(store.edit(a, 0, 'stale'), /changed/);
+    await write(a.replyFile, { status: 'review', body: '旧版回复' });
+    await write(edited.replyFile, { status: 'discuss', body: '举例？' });
+    await assert.rejects(store.edit(edited, 0, 'conflict'), /pending/);
+    const discussion = (await store.load()).records[0];
+    await assert.rejects(store.edit(discussion, 1, '替换 Agent'), /own comments/);
+    await assert.rejects(store.edit(discussion, -1, 'bad index'), /own comments/);
+    await assert.rejects(store.edit(discussion, 0, ' '), /16,000/);
+    await assert.rejects(store.edit(discussion, 0, 'a'.repeat(16001)), /16,000/);
+    const response = await store.reply(discussion, '是');
+    const revised = await store.edit(response, 2, '请举例');
+    assert.equal(revised.status, 'reopened');
+    assert.notEqual(revised.replyFile, response.replyFile);
+    const resolved = await store.setResolved(revised, true);
+    await store.edit(resolved, 0, '修改后的批注');
+    const current = (await new ReviewCommentStore(directory).load()).records[0];
+    assert.equal(current.status, 'resolved');
+    assert.equal(current.replyFile, undefined);
+    assert.deepEqual(current.anchor, a.anchor);
+    assert.deepEqual(current.messages.map(m => m.body), ['修改后的批注', '举例？', '请举例']);
+});
+
 test('stale actions and concurrent updates cannot replace a newer conversation', async t => {
     const { store, create } = await fixture(t);
     const a = await create();
