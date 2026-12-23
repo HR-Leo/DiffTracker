@@ -624,16 +624,28 @@ module.exports = async function runExtensionHostScenario() {
         const existingDocument = await vscode.workspace.openTextDocument(uri('existing.txt'));
         await vscode.window.showTextDocument(existingDocument, { preserveFocus: false, preview: false });
         await until('active editor for native Undo', () => vscode.window.activeTextEditor?.document === existingDocument);
+        const nativeHistory = async command => {
+            // After a Windows focus loss the document can still be active, but
+            // a stale DOM input can consume Undo without changing the model.
+            // Focus a non-editable part so native dispatch can use the active
+            // code editor instead. Don't raise the OS window or retry Undo.
+            if (process.platform === 'win32' && !vscode.window.state.focused) {
+                await vscode.commands.executeCommand('workbench.action.focusStatusBar');
+            }
+            assert.ok(vscode.window.activeTextEditor?.document === existingDocument,
+                `native ${command} must target the fixture editor`);
+            await vscode.commands.executeCommand(command);
+        };
         assert.equal(existingDocument.getText(), 'base\n');
         console.log('HOST-NATIVE-UNDO ready', JSON.stringify({ focused: vscode.window.state.focused,
             dirty: existingDocument.isDirty, version: existingDocument.version }));
-        await vscode.commands.executeCommand('undo');
+        await nativeHistory('undo');
         await until('native whole-file Undo', () => existingDocument.getText() === 'whole changed\n');
         await untilStable('review refresh after native whole-file Undo', () => pending('existing.txt'));
         const recoveryAfterNativeUndo = await vscode.commands.executeCommand('diffTracker._testUndoLastRevert');
         assert.equal(recoveryAfterNativeUndo.succeeded, 1, 'native Undo is recognized without a second inverse edit');
         assert.equal(existingDocument.getText(), 'whole changed\n');
-        await vscode.commands.executeCommand('redo');
+        await nativeHistory('redo');
         await until('native whole-file Redo', () => existingDocument.getText() === 'base\n');
         await existingDocument.save();
         await untilStable('clean review after native whole-file Redo', async () => !(await pending('existing.txt')));
@@ -647,9 +659,9 @@ module.exports = async function runExtensionHostScenario() {
         assert.equal(existingDocument.getText(), 'base\n');
         assert.equal(existingDocument.isDirty, true);
         assert.equal(await read('existing.txt'), 'hunk changed\n');
-        await vscode.commands.executeCommand('undo');
+        await nativeHistory('undo');
         await until('native hunk Undo', () => existingDocument.getText() === 'hunk changed\n');
-        await vscode.commands.executeCommand('redo');
+        await nativeHistory('redo');
         await until('native hunk Redo', () => existingDocument.getText() === 'base\n');
         await existingDocument.save();
         await untilStable('clean review after hunk Redo', async () => !(await pending('existing.txt')));
