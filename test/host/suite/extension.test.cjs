@@ -623,13 +623,20 @@ module.exports = async function runExtensionHostScenario() {
         assert.equal(await read('existing.txt'), 'base\n');
         const existingDocument = await vscode.workspace.openTextDocument(uri('existing.txt'));
         await vscode.window.showTextDocument(existingDocument, { preserveFocus: false, preview: false });
-        await until('active editor for native Undo', () => vscode.window.activeTextEditor?.document === existingDocument);
+        // An active document alone does not guarantee native command routing.
+        // A background input can consume Undo without changing the model.
+        const canFocusWindow = process.platform === 'win32' &&
+            (await vscode.commands.getCommands(true)).includes('workbench.action.focusWindow');
+        if (canFocusWindow && !vscode.window.state.focused) {
+            await vscode.commands.executeCommand('workbench.action.focusWindow');
+            await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+        }
+        await until('focused fixture editor for native Undo', () =>
+            (!canFocusWindow || vscode.window.state.focused) && vscode.window.activeTextEditor?.document === existingDocument);
         const nativeHistory = async command => {
-            // After a Windows focus loss the document can still be active, but
-            // a stale DOM input can consume Undo without changing the model.
-            // Focus a non-editable part so native dispatch can use the active
-            // code editor instead. Don't raise the OS window or retry Undo.
-            if (process.platform === 'win32' && !vscode.window.state.focused) {
+            // Older Windows Hosts have no Focus Window command. Move focus
+            // off editable DOM inputs so dispatch can use the active editor.
+            if (!canFocusWindow && process.platform === 'win32' && !vscode.window.state.focused) {
                 await vscode.commands.executeCommand('workbench.action.focusStatusBar');
             }
             assert.ok(vscode.window.activeTextEditor?.document === existingDocument,
