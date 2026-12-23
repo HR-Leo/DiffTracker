@@ -183,7 +183,16 @@ module.exports = async function nativeReviewCheckpoint() {
 
         const fileEditor = await vscode.window.showTextDocument(uri(A));
         selectLine(fileEditor, 1);
+        let restoredEditorFocus = false;
         await until('real Quick Diff widget', async () => {
+            // Quick Diff resolves the focused code editor, not just the active
+            // document. Restore editor focus once within the existing wait.
+            if (process.platform === 'win32' && !vscode.window.state.focused && !restoredEditorFocus) {
+                await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+                restoredEditorFocus = true;
+            }
+            assert.ok(vscode.window.activeTextEditor?.document === fileEditor.document,
+                'Quick Diff must target the working fixture editor');
             await vscode.commands.executeCommand('editor.action.dirtydiff.next');
             return (await ui('quick-diff-state')).state.quickDiff.length === 1;
         });
