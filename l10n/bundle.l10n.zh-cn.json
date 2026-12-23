@@ -20,6 +20,7 @@
   "Enter 1 to 16,000 characters.": "请输入 1 到 16,000 个字符。",
   "Add a local review comment": "添加本地审阅批注",
   "You can only edit your own comments.": "只能编辑自己的批注和回复。",
+  "Save or cancel the current edit in this discussion first.": "请先保存或取消此讨论中正在编辑的消息。",
   "The discussion changed. Copy your draft, cancel editing and reopen the latest comment.": "讨论已有更新。请先复制草稿，取消编辑后再打开最新批注。",
   "{0} · Original selection no longer identifiable": "{0} · 无法定位原选区",
   "Select a new range and choose Reattach to Selection in Comments.": "选中新的文本范围，然后在「批注」中选择「重新关联到选区」。",
