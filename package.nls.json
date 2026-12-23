@@ -8,6 +8,7 @@
   "command.comments.saveEdit": "Save",
   "command.comments.cancelEdit": "Cancel",
   "command.comments.copyInstructions": "Copy Agent Instructions",
+  "command.comments.enableAgentIntegration": "Enable Agent Integration",
   "command.comments.filter": "Filter Comments",
   "command.comments.refresh": "Refresh Comments",
   "command.comments.resolve": "Resolve Comment",

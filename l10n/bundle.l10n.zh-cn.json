@@ -26,6 +26,8 @@
   "Select a new range and choose Reattach to Selection in Comments.": "选中新的文本范围，然后在「批注」中选择「重新关联到选区」。",
   "Filter comments by status": "按状态筛选批注",
   "Copied agent instructions for {0} comment(s).": "已复制 {0} 条批注的 Agent 指令。",
+  "Choose a project for Agent integration": "选择要启用 Agent 集成的项目",
+  "Agent integration enabled in {0}. Start a new agent session to load AGENTS.md.": "已在 {0} 启用 Agent 集成。请新建 Agent 会话以加载 AGENTS.md。",
   "{0} changed file(s)": "有变化的文件：{0} 个",
   "The saved review session needs recovery. Monitoring preferences and before-images remain preserved.": "已保存的审阅会话需要恢复。监控偏好与修改前快照仍保留。",
   "Open Monitoring Scope": "打开监控范围",

@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const vscode = require('vscode');
 const { ReviewComments } = require('../../../out/reviewComments.js');
+const { ReviewCommentStore } = require('../../../out/reviewCommentStore.js');
 const { WebviewDiffPanel } = require('../../../out/webviewDiffPanel.js');
 
 async function checkMissingDescendant(view, record, workspace, outside, type) {
@@ -38,6 +39,9 @@ exports.run = async () => {
         assert.fail(description);
     };
     const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const store = ReviewCommentStore.forProject(workspace);
+    const agents = path.join(workspace, 'AGENTS.md');
+    const ignoreFile = path.join(workspace, '.gitignore');
     const file = path.join(workspace, '章节.tex');
     const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
     const original = editor.document.getText();
@@ -62,7 +66,7 @@ exports.run = async () => {
     discarded.body = '取消';
     await command('cancelDraft', discarded);
     await command('create', discarded);
-    assert.deepEqual((await view.store.load()).records, []);
+    assert.deepEqual((await store.load()).records, []);
     await vscode.window.showTextDocument(editor.document);
     editor.selection = new vscode.Selection(1, 0, 1, 4);
     await startDraft();
@@ -73,12 +77,15 @@ exports.run = async () => {
     assert.match(validationError.message, /16,000/);
     assert.notEqual(draft.comments[0], invalid);
     assert.equal(draft.comments[0].mode, vscode.CommentMode.Editing);
-    assert.deepEqual((await view.store.load()).records, []);
+    assert.deepEqual((await store.load()).records, []);
+    await assert.rejects(fs.stat(path.join(workspace, '.vscode', '.difftracker')), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(ignoreFile), { code: 'ENOENT' });
     draft.comments[0].body = '补充实际例子';
     await command('create', draft.comments[0]);
     const item = () => view.getChildren(view.getChildren()[0])[0];
     const first = item().record;
-    const thread = view.threads.get(first.id);
+    const firstKey = path.join(workspace, first.id);
+    const thread = view.threads.get(firstKey);
     assert.equal(thread, draft);
     assert.equal(thread.contextValue, 'diffTrackerActive');
     assert.equal(vscode.env.language, process.env.EXPECTED_COMMENT_LOCALE);
@@ -88,7 +95,26 @@ exports.run = async () => {
     assert.equal(thread.comments[0].body, '补充实际例子');
     assert.equal(first.file, '章节.tex');
     assert.equal(first.status, 'open');
-    assert.equal(view.store.directory.startsWith(workspace + path.sep), false);
+    assert.equal(view.owner(first).directory, path.join(workspace, '.vscode', '.difftracker', 'comments'));
+    assert.equal(await fs.readFile(ignoreFile, 'utf8'), '.vscode/.difftracker/\n');
+    await assert.rejects(fs.stat(agents), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(workspace, '.vscode', '.difftracker', 'README.md')), { code: 'ENOENT' });
+    await fs.writeFile(agents, '有问题随时问我不要自己猜');
+    const legacy = await view.legacy.create(workspace, first.file, first.anchor, '旧批注');
+    await Promise.all([command('enableAgentIntegration'), command('enableAgentIntegration')]);
+    await command('enableAgentIntegration');
+    const rules = await fs.readFile(agents, 'utf8');
+    assert.ok(rules.startsWith('有问题随时问我不要自己猜\n\n'));
+    assert.equal(rules.split('<!-- difftracker:begin -->').length, 2);
+    assert.match(rules, /\.vscode\/\.difftracker\/comments\//);
+    assert.match(await fs.readFile(path.join(workspace, '.vscode', '.difftracker', 'README.md'), 'utf8'), /replyFile/);
+    assert.equal((await view.legacy.load()).records.length, 0);
+    const imported = view.records.find(r => r.id === legacy.id);
+    assert.deepEqual(imported, legacy);
+    await store.delete(imported);
+    await command('refresh');
+    assert.equal(view.records.length, 1);
+    console.log('PASS project comments, opt-in agent rules, legacy migration and repeat enablement');
     assert.equal(thread.comments[0].contextValue, 'diffTrackerUser');
     await command('edit', item());
     assert.equal(thread.comments[0].mode, vscode.CommentMode.Editing);
@@ -109,7 +135,7 @@ exports.run = async () => {
     assert.equal(thread.comments[0].body, '补充实际例子');
     await command('edit', thread.comments[0]);
     const editing = thread.comments[0];
-    await fs.writeFile(path.join(view.store.directory, first.replyFile),
+    await fs.writeFile(path.join(store.directory, first.replyFile),
         JSON.stringify({ status: 'review', body: '已补充例子' }));
     const deadline = Date.now() + 10000;
     while (thread.comments.length === 1 && Date.now() < deadline) {
@@ -170,13 +196,13 @@ exports.run = async () => {
     const detachedEdit = thread.comments[0];
     await editor.edit(edit => edit.replace(editor.selection, '改写'));
     await command('refresh');
-    assert.equal(view.threads.get(first.id), thread);
+    assert.equal(view.threads.get(firstKey), thread);
     assert.equal(thread.comments[0], detachedEdit);
     assert.equal(thread.label, `${first.id} · ${zh ? '需要重新定位' : 'Needs location'}`);
     assert.equal(thread.canReply, false);
     await editor.edit(edit => edit.replace(new vscode.Range(1, 0, 1, 2), '需要修改'));
     await command('refresh');
-    assert.equal(view.detached.has(first.id), false);
+    assert.equal(view.detached.has(firstKey), false);
     assert.equal(thread.label, `${first.id} · ${zh ? '重新打开' : 'Reopened'}`);
     assert.equal(thread.comments[0], detachedEdit);
     assert.equal(thread.canReply, false);
@@ -186,7 +212,7 @@ exports.run = async () => {
     await command('saveEdit', detachedEdit);
     assert.equal(item().record.messages[0].body, '原文改写后保留这条消息');
     assert.equal(item().record.anchor.originalText, '需要修改');
-    assert.equal(view.threads.has(first.id), false);
+    assert.equal(view.threads.has(firstKey), false);
     assert.equal(item().description, zh ? '重新打开 · 需要重新定位' : 'Reopened · Needs location');
     const reattachEditor = await vscode.window.showTextDocument(editor.document, { preserveFocus: false });
     const reattachSelection = new vscode.Selection(1, 0, 1, 2);
@@ -201,29 +227,29 @@ exports.run = async () => {
     assert.ifError(restoreError);
     assert.equal(item().record.anchor.originalText, '改写');
     await waitFor('reattached native thread must show the existing conversation', () =>
-        view.threads.get(first.id)?.comments.length === 3);
+        view.threads.get(firstKey)?.comments.length === 3);
     const changedText = editor.document.getText();
-    const attached = view.threads.get(first.id);
+    const attached = view.threads.get(firstKey);
     const confirmations = [];
     view.confirmDelete = async record => { confirmations.push(record.id); return false; };
     await command('delete', item());
-    assert.equal(view.threads.get(first.id), attached);
-    assert.equal((await view.store.load()).records.length, 1);
+    assert.equal(view.threads.get(firstKey), attached);
+    assert.equal((await store.load()).records.length, 1);
     await command('resolve', attached);
     view.confirmDelete = async record => { confirmations.push(record.id); return true; };
     await command('delete', attached);
     assert.deepEqual(confirmations, [first.id, first.id]);
     assert.equal(view.threads.size, 0);
     assert.equal(view.getChildren().length, 0);
-    assert.deepEqual(await fs.readdir(view.store.directory), []);
-    const second = await view.store.create(first.root, first.file, first.anchor, '删除无法定位的批注');
+    assert.deepEqual(await fs.readdir(store.directory), []);
+    const second = await store.create(first.root, first.file, first.anchor, '删除无法定位的批注');
     await command('refresh');
-    assert.ok(view.detached.has(second.id));
+    assert.ok(view.detached.has(path.join(workspace, second.id)));
     await command('delete', item());
     await command('refresh');
     assert.equal(view.detached.size, 0);
     assert.equal(view.getChildren().length, 0);
-    assert.deepEqual(await fs.readdir(view.store.directory), []);
+    assert.deepEqual(await fs.readdir(store.directory), []);
     assert.equal(editor.document.getText(), changedText);
     assert.equal(await fs.readFile(file, 'utf8'), original);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
@@ -250,6 +276,7 @@ exports.run = async () => {
     await command('create', draft.comments[0]);
     const removed = item().record;
     assert.equal(removed.file, 'deleted-directory/nested/deleted.tex');
+    const isInternal = change => change.filePath.startsWith(path.join(workspace, '.vscode', '.difftracker') + path.sep);
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     const deletedUri = vscode.Uri.file(deleted);
     await waitFor('source tab must close before removing its containing directory', () =>
@@ -271,6 +298,7 @@ exports.run = async () => {
     });
     await command('refresh');
     assert.equal(item().record.id, removed.id);
+    assert.equal((await vscode.commands.executeCommand('diffTracker._testState')).trackedChanges.some(isInternal), false);
     // Intercept only the modal dismissal, as with the confirmation prompts.
     let shown;
     view.showConversation = async (record, missing) => { shown = { record, missing }; };
@@ -278,7 +306,7 @@ exports.run = async () => {
     assert.equal(shown.missing, true);
     assert.equal(shown.record.anchor.originalText, 'An actual');
     assert.equal(shown.record.messages[0].body, 'Keep this conversation');
-    assert.ok(view.detached.has(removed.id));
+    assert.ok(view.detached.has(path.join(workspace, removed.id)));
     await command('showDiff', item());
     const panel = WebviewDiffPanel.currentPanel;
     assert.ok(panel, 'Review File Changes opens real Webview for deleted file');
@@ -310,7 +338,7 @@ exports.run = async () => {
     assert.equal(item().record.anchor.originalText, 'An actual');
     await command('delete', item());
     assert.equal(view.getChildren().length, 0);
-    assert.equal((await view.store.load()).records.length, 0);
+    assert.equal((await store.load()).records.length, 0);
     await assert.rejects(fs.stat(deleted), { code: 'ENOENT' });
     console.log('PASS real host deleted-source conversation, missing-ancestor check and recorded deletion Webview');
     console.log(`PASS real host inline creation, editing, cancellation, validation, stale edit, agent watch, reply, resolve, navigation, reattachment and deletion (${vscode.env.language})`);

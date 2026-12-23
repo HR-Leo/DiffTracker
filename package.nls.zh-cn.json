@@ -8,6 +8,7 @@
   "command.comments.saveEdit": "保存",
   "command.comments.cancelEdit": "取消",
   "command.comments.copyInstructions": "复制 Agent 指令",
+  "command.comments.enableAgentIntegration": "启用 Agent 集成",
   "command.comments.filter": "筛选批注",
   "command.comments.refresh": "刷新批注",
   "command.comments.resolve": "解决批注",
