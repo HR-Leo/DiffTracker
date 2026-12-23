@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import trace from './workspace-trace.cjs';
+import lifecycle from './suite/host-lifecycle-trace.cjs';
 
 test('workspace observation distinguishes its own empty, invalid, valid and failed reads without raw values', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-trace-'));
@@ -79,4 +80,74 @@ test('workspace observation is disabled by default and does not access the works
     delete process.env.DIFF_TRACKER_HOST_TRACE_WORKSPACE;
     try { trace.observeWorkspace({ get workspace() { throw new Error('must not read'); } }).finish(); }
     finally { if (prior !== undefined) { process.env.DIFF_TRACKER_HOST_TRACE_WORKSPACE = prior; } }
+});
+
+test('traced Host failures retain the assertion or timeout call site, never the exception payload', () => {
+    const output = [];
+    const collector = trace.createLogCollector({ workspaceFile: path.resolve('fixture.code-workspace'), roots: [],
+        emit: (label, value) => output.push([label, value]) });
+    const error = new Error('Timed out waiting for stable SECRET_DESCRIPTION');
+    error.stack = `${error.message}\n    at untilStable (/SECRET/test/host/suite/extension.test.cjs:37:11)\n` +
+        '    at async run (C:\\SECRET\\test\\host\\suite\\s4d-whole-workspace.test.cjs:215:28)\n' +
+        '    at /SECRET/test/host/suite/private-name.cjs:7:2';
+    const failure = trace.describeFailure(error);
+    assert.deepEqual(failure, { kind: 'wait-timeout', frames: [
+        { file: 'extension.test.cjs', line: 37 }, { file: 's4d-whole-workspace.test.cjs', line: 215 }
+    ] });
+    assert.equal(trace.describeFailure(new assert.AssertionError({ message: 'SECRET_MESSAGE' })).kind, 'assertion');
+    collector.stdout.write('HOST-WORKSPACE-FAIL');
+    collector.stdout.write(`URE ${JSON.stringify({ ...failure, message: 'SECRET_MESSAGE' })}\n`);
+    collector.stderr.write(`SECRET_RAW ${'x'.repeat(70000)}\n`);
+    collector.stdout.write('HOST-WORKSPACE-S4D {"observationCount":12,"rows":[{"cohort":"watcher-excluded",' +
+        '"kind":"opaque","operation":"create","mismatches":["token","SECRET_REASON"],"path":"SECRET_PATH"}]}\n');
+    collector.stdout.write('HOST-WORKSPACE-FAILURE {"kind":"SECRET_VALUE","frames":[{"file":"SECRET_FILE"}]}\n');
+    collector.stdout.write('HOST-WORKSPACE-FAILURE not-json SECRET\n');
+    collector.finish(path.resolve('absent-test-profile'));
+    assert.deepEqual(JSON.parse(output.find(([key]) => key === 'HOST-WORKSPACE-FAILURE')[1]), failure);
+    const detail = JSON.parse(output.find(([key]) => key === 'HOST-WORKSPACE-S4D')[1]);
+    assert.equal(detail.observationCount, 12);
+    assert.deepEqual(detail.rows, [{ cohort: 'watcher-excluded', kind: 'opaque', operation: 'create',
+        mismatches: ['token', 'redacted'] }]);
+    assert.doesNotMatch(JSON.stringify(output), /SECRET|private-name/);
+});
+
+test('#90 distinguishes a transient publication from a cleared or unreadable settings file and a dirty buffer', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-trace-'));
+    const file = path.join(directory, 'settings.json');
+    const before = { monitoringScope: 'rules', watchExclude: [{ scope: 'all', pattern: '/SECRET/' }] };
+    const expected = { ...before, watchInclude: [] };
+    const encode = settings => JSON.stringify(Object.fromEntries(Object.entries(settings)
+        .map(([key, value]) => [`diffTracker.${key}`, value])));
+    let published = before;
+    const doc = { uri: { scheme: 'file', fsPath: file }, isDirty: true, version: 3, getText: () => encode(expected) };
+    const workspace = { textDocuments: [doc],
+        getConfiguration: () => ({ inspect: key => ({ workspaceValue: published[key] }) }) };
+    fs.writeFileSync(file, encode(before));
+    const probe = lifecycle.observeSettingsWrite({ workspace }, file, performance.now());
+    try {
+        probe.begin('watchInclude', before, expected);
+        probe.sample('api-start');
+        published = {};
+        probe.sample('configuration');
+        for (const text of ['{}', '', '{', encode(expected)]) {
+            fs.writeFileSync(file, text);
+            probe.sample('file-notification');
+        }
+        published = expected;
+        doc.isDirty = false;
+        probe.sample('api-response');
+        fs.unlinkSync(file);
+        probe.sample('file-notification');
+        const result = probe.finish();
+        assert.equal(result.workbenchReadObserved, false);
+        assert.deepEqual(result.events.map(event => event.disk),
+            ['before', 'before', 'all-unset', 'empty', 'invalid-json', 'expected', 'expected', 'read-error']);
+        assert.equal(result.events[1].published, 'all-unset');
+        assert.deepEqual(result.events[1].document, { version: 3, dirty: true, state: 'expected' });
+        assert.equal(result.events[6].published, 'expected');
+        assert.doesNotMatch(JSON.stringify(result), /SECRET|settings-trace-/);
+    } finally {
+        probe.finish();
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
 });

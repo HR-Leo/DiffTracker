@@ -116,7 +116,10 @@ module.exports = async function nestedRecheckDeletionHost(workspacePath) {
         // Keep native identity/error callbacks runnable while Windows removes
         // watched descendants. Synchronous removal blocks the callbacks that
         // release their handles and can leave the parent pending deletion.
-        await fs.promises.rm(ancestor, { recursive: true });
+        // A Windows rmdir can still hit EBUSY while a descendant handle
+        // closes. Bound only the fixture removal, with the reread gate held;
+        // never repeat Recheck or accept an incomplete deletion.
+        await fs.promises.rm(ancestor, { recursive: true, maxRetries: process.platform === 'win32' ? 3 : 0 });
         assert.equal(fs.existsSync(ancestor), false, 'the ancestor must actually be removed');
         await until('real deletion buffered during Recheck', () => [...tracker.restoreEvents.values()].some(event =>
             event.kind === 'delete' && inside(files[0], event.uri.fsPath)) || tracker.coverageRecheckSelectedOverflow, diagnostics);
