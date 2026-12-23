@@ -60,6 +60,70 @@ const missing = async name => {
     catch (error) { return error instanceof vscode.FileSystemError; }
 };
 
+async function verifyBranchSwitch() {
+    const file = uri('bulk-00.txt');
+    const git = vscode.extensions.getExtension('vscode.git');
+    assert.ok(git?.isActive, 'the built-in Git extension must already be observing the workspace');
+    const repository = git.exports.getAPI(1).getRepository(file);
+    assert.equal(repository?.state.HEAD?.name, 'main');
+    assert.equal((await state()).gitPauses.length, 0);
+
+    const assertBlocked = async () => {
+        const blocked = await vscode.commands.executeCommand('diffTracker._testRevertFile', file.fsPath);
+        assert.equal(blocked.status, 'conflict');
+        assert.match(blocked.reason, /branch|Git/i);
+        assert.equal(blocked.bufferChanged, false);
+        assert.equal(fs.readFileSync(file.fsPath, 'utf8'), 'bulk 0\n');
+    };
+    execFileSync('git', ['switch', '-c', 'host-feature'], { cwd: workspacePath, stdio: 'pipe' });
+    assert.equal(fs.readFileSync(path.join(workspacePath, '.git', 'HEAD'), 'utf8').trim(),
+        'ref: refs/heads/host-feature');
+
+    // Exercise the production disk guard before requesting a Git refresh.
+    // A stale API must not give Revert a window to delete the new file.
+    const started = Date.now();
+    const initialHead = repository.state.HEAD?.name;
+    await assertBlocked();
+    let backgroundStatus = 'unused';
+    let statusError;
+    let paused;
+    try {
+        paused = await until('Git branch safety pause', async () => {
+            // VS Code defers automatic status until focus returns. Only request
+            // it once for a background Windows Host still reporting the old HEAD.
+            // Poll its completion too: a stuck Git operation must not extend 45s.
+            if (process.platform === 'win32' && backgroundStatus === 'unused' &&
+                !vscode.window.state.focused && repository.state.HEAD?.name === 'main') {
+                backgroundStatus = 'pending';
+                repository.status().then(
+                    () => { backgroundStatus = 'completed'; },
+                    error => { backgroundStatus = 'failed'; statusError = error; }
+                );
+            }
+            if (backgroundStatus === 'failed') { throw statusError; }
+            if (backgroundStatus === 'pending') { return false; }
+            const { gitPauses } = await state();
+            if (repository.state.HEAD?.name !== 'host-feature' || gitPauses.length !== 1) { return false; }
+            return gitPauses[0];
+        }, 45_000 - (Date.now() - started));
+    } finally {
+        console.log('HOST-GIT branch publication', JSON.stringify({
+            focused: vscode.window.state.focused, initialHead, backgroundStatus,
+            head: repository.state.HEAD?.name, paused: !!paused, elapsedMs: Date.now() - started
+        }));
+    }
+    assert.equal(paused.repoRoot, repository.rootUri.fsPath);
+    assert.match(paused.reason, /Git branch changed from main to host-feature/);
+    await assertBlocked();
+    assert.ok(paused.repoRoot, 'paused repository root is exposed for explicit recovery');
+    assert.equal(await vscode.commands.executeCommand('diffTracker._testRebuildGitBaseline', paused.repoRoot), true);
+    await until('Git baseline rebuild', async () => {
+        const current = await state();
+        return current.gitPauses.length === 0 && current.reviewTokens.length === 0;
+    });
+    return paused;
+}
+
 module.exports = async function runExtensionHostScenario() {
         assert.ok(workspacePath, 'host workspace environment is required');
         const publication=require('../scope-publication-probe.cjs').observeScopePublication(vscode);
@@ -792,16 +856,7 @@ module.exports = async function runExtensionHostScenario() {
         await untilStable('bulk baseline publication', async () => (await state()).baselineState === 'ready');
         assert.equal(vscode.window.visibleTextEditors.length, visibleBefore);
 
-        // The real built-in Git extension reports a branch switch and blocks writes.
-        execFileSync('git', ['switch', '-c', 'host-feature'], { cwd: workspacePath, stdio: 'pipe' });
-        await until('Git branch safety pause', async () => (await state()).gitPauses.length === 1, 45_000);
-        const blocked = await vscode.commands.executeCommand('diffTracker._testRevertFile', uri('bulk-00.txt').fsPath);
-        assert.equal(blocked.status, 'conflict');
-        assert.match(blocked.reason, /branch|Git/i);
-        const [pausedRepository] = (await state()).gitPauses;
-        assert.ok(pausedRepository?.repoRoot, 'paused repository root is exposed for explicit recovery');
-        assert.equal(await vscode.commands.executeCommand('diffTracker._testRebuildGitBaseline', pausedRepository.repoRoot), true);
-        await until('Git baseline rebuild', async () => (await state()).gitPauses.length === 0 && (await state()).reviewTokens.length === 0);
+        const pausedRepository = await verifyBranchSwitch();
         // S4-B: a concrete watcher-excluded subtree gets DiffTracker-owned
         // persistent supplemental coverage. Use direct filesystem writes so this
         // proves coverage rather than relying on VS Code's suppressed workspace watcher.
@@ -989,8 +1044,7 @@ module.exports = async function runExtensionHostScenario() {
         assert.equal((await state()).reviewTokens.length, 0);
         assert.equal(await read('batch-a.txt'), 'stopped clear preserves disk\n');
         console.log('PASS HOST-REVIEW stopped clear command preserves disk and recording state');
-        // Restore the fixture configuration after observation has stopped,
-        // before the independent coverage fixtures acquire their own owners.
+        // Restore the fixture configuration after observation has stopped.
         await filesConfig.update('watcherExclude', previousWatcherExclude,
             vscode.ConfigurationTarget.Workspace);
         await scopeConfig.update('watchInclude', [privateInclude],
@@ -998,12 +1052,5 @@ module.exports = async function runExtensionHostScenario() {
         assert.equal((await state()).isRecording,false);
         assert.deepEqual(filesConfig.inspect('watcherExclude')?.workspaceValue,previousWatcherExclude);
         assert.deepEqual(scopeConfig.inspect('watchInclude')?.workspaceValue,[privateInclude]);
-        await require('./deleted-directory-coverage.test.cjs')(workspacePath);
-        await require('./s4b-lifecycle.test.cjs')(workspacePath);
-        await require('./s4c-handoff.test.cjs')(workspacePath);
-        await require('./s4d-handoff-refusal.test.cjs')(workspacePath);
-        await require('./audit.test.cjs')(workspacePath);
-        await require('./nested-workspace-coverage.test.cjs')(secondRoot);
-        await require('./nested-recheck-deletion.test.cjs')(secondRoot);
         } finally {workspaceObservation.finish();publication.finish();}
 };

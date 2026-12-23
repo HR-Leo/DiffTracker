@@ -170,6 +170,8 @@ test('S4 settings are seeded after Native exits and restores its files, before t
         import assert from 'node:assert/strict';
         import fs from 'node:fs';
         import path from 'node:path';
+        let coverage;
+        let prepared = false;
         export async function runTests(options) {
             const env = options.extensionTestsEnv;
             const separateComments = path.basename(options.extensionTestsPath) === 'review-comments.test.cjs';
@@ -228,7 +230,36 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 assert.equal(fs.readFileSync(path.join(workspace, 'deleted-directory', 'nested', 'deleted.tex'), 'utf8'),
                     'An actual recorded before-image\\n', 'the deletion before-image must be seeded before the Host starts');
                 assert.ok(options.launchArgs.some(value => value.includes('review-comments-user-data')));
+            } else if (phase === 'coverage') {
+                assert.equal(process.platform, 'win32');
+                assert.equal(storage, undefined, 'coverage must not own restart storage');
+                const secondary = env.DIFF_TRACKER_HOST_SECOND_ROOT;
+                assert.deepEqual(JSON.parse(fs.readFileSync(options.launchArgs[0], 'utf8')).folders,
+                    [{ path: workspace }, { path: secondary }]);
+                assert.equal(fs.readFileSync(path.join(workspace, 'audit-source.txt'), 'utf8'), 'base\\n');
+                assert.equal(fs.readFileSync(path.join(secondary, 'excluded-recheck', 'container',
+                    'nested', 'selected', 'one.txt'), 'utf8'), 'baseline 0');
+                assert.equal(fs.existsSync(path.join(workspace, 'native-opaque.bin')), false);
+                const remaining = Number(env.DIFF_TRACKER_HOST_DEADLINE) - Date.now();
+                assert.ok(remaining > 0 && remaining <= 150_000);
+                coverage = options;
+                if (process.env.DT_FIXTURE_FAIL_COVERAGE === '1') { throw new Error('coverage failed deliberately'); }
+                await new Promise(resolve => setImmediate(resolve));
+                assert.ok(prepared, 'both Hosts must be launched before either is awaited');
             } else if (phase === 'prepare') {
+                if (process.platform === 'win32') {
+                    const other = coverage.extensionTestsEnv;
+                    assert.equal(env.DIFF_TRACKER_HOST_DEADLINE, other.DIFF_TRACKER_HOST_DEADLINE);
+                    assert.notEqual(workspace, other.DIFF_TRACKER_HOST_WORKSPACE);
+                    assert.notEqual(env.DIFF_TRACKER_HOST_SECOND_ROOT, other.DIFF_TRACKER_HOST_SECOND_ROOT);
+                    for (const prefix of ['--user-data-dir=', '--extensions-dir=']) {
+                        const location = host => host.launchArgs.find(arg => arg.startsWith(prefix));
+                        assert.ok(location(coverage) && location(options));
+                        assert.notEqual(location(coverage), location(options));
+                    }
+                    prepared = true;
+                    await new Promise(resolve => setImmediate(resolve));
+                }
                 assert.equal(fs.existsSync(path.join(workspace, 'native-opaque.bin')), false,
                     'Native fixture cleanup must finish first');
                 assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), {
@@ -260,11 +291,23 @@ test('S4 settings are seeded after Native exits and restores its files, before t
         }
     `);
     const preload = asModule(`import { register } from 'node:module'; register(${JSON.stringify(loader)});`);
-    const result = spawnSync(process.execPath, ['--import', preload, fileURLToPath(new URL('./host/run.mjs', import.meta.url))], {
-        encoding: 'utf8', timeout: 15000
+    const launch = (env = process.env) => spawnSync(process.execPath, [
+        '--import', preload, fileURLToPath(new URL('./host/run.mjs', import.meta.url))
+    ], {
+        encoding: 'utf8', timeout: 15000, env
     });
+    const result = launch();
     assert.equal(result.status, 0, `${result.error ?? ''}\n${result.stdout}\n${result.stderr}`);
     assert.deepEqual(result.stdout.match(/FIXTURE-PHASE [\w-]+/g), [
-        'FIXTURE-PHASE native', 'FIXTURE-PHASE scope-settings', 'FIXTURE-PHASE reviewable-text', 'FIXTURE-PHASE lifecycle-diagnostics', 'FIXTURE-PHASE restore-recreate', 'FIXTURE-PHASE review-comments', 'FIXTURE-PHASE prepare', 'FIXTURE-PHASE restore'
+        'FIXTURE-PHASE native', 'FIXTURE-PHASE scope-settings', 'FIXTURE-PHASE reviewable-text', 'FIXTURE-PHASE lifecycle-diagnostics', 'FIXTURE-PHASE restore-recreate', 'FIXTURE-PHASE review-comments',
+        ...(process.platform === 'win32' ? ['FIXTURE-PHASE coverage'] : []),
+        'FIXTURE-PHASE prepare', 'FIXTURE-PHASE restore'
     ]);
+    if (process.platform === 'win32') {
+        const failed = launch({ ...process.env, DT_FIXTURE_FAIL_COVERAGE: '1' });
+        assert.equal(failed.status, 1, failed.stderr);
+        assert.match(failed.stderr, /coverage failed deliberately/);
+        assert.match(failed.stdout, /FIXTURE-PHASE prepare/, 'wait for the other Host before cleanup');
+        assert.doesNotMatch(failed.stdout, /^FIXTURE-PHASE restore$|^PASS Code Diff Tracker real Extension Host scenario/m);
+    }
 });
