@@ -1631,7 +1631,8 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         }
     },'rules'));
 
-    test('Issue #55 parent coalescing before proof preserves the finite follow-up after a Ready publication', () => fixture(async ({tracker,dir}) => {
+    for (const timing of ['before', 'during'])
+    test(`Issue #55 parent coalescing ${timing} proof preserves the finite follow-up after a Ready publication`, () => fixture(async ({tracker,dir}) => {
         const {blind}=await lifecycleFixture(tracker,dir);
         const child=path.join(blind,'incoming');fs.mkdirSync(child);
         const target=path.join(child,'tracked.txt');fs.writeFileSync(target,'unproven before');
@@ -1640,7 +1641,12 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         const preparation=gate(),proof=gate(),finished=gate();let heldPreparation=false,heldProof=false;
         const opendir=fs.promises.opendir,createdFile=tracker.onExternalFileCreated;
         fs.promises.opendir=async(directory,...args)=>{
-            if(String(directory)===child&&!heldPreparation){heldPreparation=true;preparation.enter();await preparation.released;}
+            if (String(directory) === child && !heldPreparation &&
+                (timing === 'before' || new Error().stack.includes('prepareImportedCoverageHandoff'))) {
+                heldPreparation = true;
+                preparation.enter();
+                await preparation.released;
+            }
             if(String(directory)===blind&&new Error().stack.includes('prepareImportedCoverageHandoff')&&!heldProof){
                 heldProof=true;proof.enter();await proof.released;
             }

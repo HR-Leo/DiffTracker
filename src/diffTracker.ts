@@ -206,6 +206,7 @@ interface ImportedCoverageHandoff {
 }
 
 interface DirectoryObservation {
+    interruptedHandoffPath?: string;
     current: () => boolean;
     settlePreparation: () => Promise<boolean>;
     beginProof: (directory: string) => void;
@@ -11438,7 +11439,12 @@ export class DiffTracker {
                         }
                     } };
                 await this.onExternalFileCreated(vscode.Uri.file(directory), false, undefined, false, observation);
-                if(proofBegan){proofs++;}else{interruptedPreparation(directory,preparationVersion);}
+                // A parent can take over while the child is still acquiring
+                // watchers. No child scan began in that case. The root moves
+                // strictly upward and the shared traversal budget is not reset.
+                const supersededHandoff = observation.interruptedHandoffPath === directory && job.directory !== directory;
+                if (proofBegan && !supersededHandoff) { proofs++; }
+                else { interruptedPreparation(directory, preparationVersion); }
                 if (!job.dirty && publicationVersion === this.baselineCompletionVersion) { break; }
             }
         })().finally(() => {
@@ -11910,6 +11916,10 @@ export class DiffTracker {
                                 filePath, epoch, importedPreparationBudget, creationIsCurrent, observeStopped,!!directoryObservation
                             );
                         } catch (error) {
+                            if (directoryObservation && !creationIsCurrent()) {
+                                directoryObservation.interruptedHandoffPath = filePath;
+                                return;
+                            }
                             watchFailed = true;
                             failureReason = error instanceof Error && error.message.includes('ownership overlaps')
                                 ? 'Imported directory watch coverage is incomplete; review pending changes, then Stop and Start recording to rebuild overlapping ownership.'
