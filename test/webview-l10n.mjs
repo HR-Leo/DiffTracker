@@ -152,6 +152,16 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
     const scopeUI=scopeDOM(scopeHtml);
     scopeUI.receive({command:'scopeStatus',requestVersion:'base',rawRequested:{mode:'rules',includes:[],excludes:[]}});
     assert.equal(scopeUI.element('draft-state').textContent,zh?'编辑器内容与已保存的范围请求一致。':'Editor matches the saved monitoring request.');
+    const pending = {command:'scopeStatus', requestVersion:'base', rawRequested:{mode:'rules',includes:[],excludes:[]},
+        requested:{ok:true,scopeRevision:'new'}, effective:{kind:'configured',scopeRevision:'old'},
+        coverageGaps:[['generated','Unverified']]};
+    scopeUI.receive(pending);
+    const notice = scopeUI.element('pending-scope');
+    assert.equal(notice.hidden, false);
+    assert.match(notice.textContent, zh ? /应用已保存的请求/ : /Apply Saved Request/);
+    assert.match(notice.textContent, zh ? /恢复有效配置/ : /Restore Effective Configuration/);
+    scopeUI.receive({...pending, effective:{kind:'configured',scopeRevision:'new'}});
+    assert.equal(notice.hidden, true);
     scopeUI.element('suffix-md').checked=true;
     scopeUI.element('suffix-md').listeners.change();
     scopeUI.element('save-apply').listeners.click();

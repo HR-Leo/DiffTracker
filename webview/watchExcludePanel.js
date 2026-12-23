@@ -218,6 +218,12 @@
       currentRaw=message.rawRequested;
       currentRoots=message.requestRoots;
       lifecycle=message.lifecycle;
+      const notice = document.getElementById('pending-scope');
+      const pending = message.requested?.ok && message.requested.scopeRevision &&
+        message.effective?.kind === 'configured' && message.requested.scopeRevision !== message.effective.scopeRevision;
+      notice.hidden = !(pending && message.coverageGaps?.length);
+      notice.textContent = notice.hidden ? '' :
+        t('Coverage checks are paused. Choose Apply Saved Request to use the saved rules or Restore Effective Configuration to keep the current rules. Check any remaining warnings separately.');
       document.getElementById('lifecycle-status').textContent=lifecycle?.blocker?.reason ||
         (lifecycle?.settingsWritePending?t('A scope settings write is still pending. Wait for it to finish.'):lifecycle?.scopeActionPending?t('A monitoring scope action is in progress. Wait for it to finish.'):lifecycle?.controllerDisposed?t('This Monitoring Scope controller is closed. Reopen it after reloading the window.'):t('No lifecycle blocker.'));
       document.getElementById('migration-status').textContent=message.migration?.reason || '';

@@ -104,6 +104,8 @@ function harness(change = { filePath, fileName: 'empty.m', originalContent: '', 
         getLargeFileReminderToken:target=>state.changes.find(change=>change.filePath===target)?.largeFileReminder?.pending
             ? {...largeFileReminderToken,filePath:target} : undefined,
         getSubtreeCoverageGaps:()=>state.subtreeCoverageGaps,
+        getPendingMonitoringScope:()=>state.pendingScope,
+        getExplicitlyExcludedPendingReviewPaths:()=>state.affectedReviews ?? [],
         prepareOwnedScopeSettings:async()=>{},
         ownedScopeSettingsAreCurrent:()=>undefined,
         getObservationCoverageRecheckBlocker:()=>state.recheckBlocker,
@@ -339,6 +341,41 @@ await test('coverage diagnostics expose distinct guarded Check and Rebuild actio
     assert.match(row.tooltip,/Recheck requires an active, ready configured scope/);
 });
 
+await test('pending scope explains blocked coverage without applying settings or offering a blocked exclusion', async () => {
+    const h = harness(null);
+    const tree = new (h.load('diffTreeView.ts').DiffTreeDataProvider)(h.tracker);
+    h.state.pendingScope = {scopeRevision:'pending'};
+    h.state.affectedReviews = ['/workspace/a.ttf', '/workspace/b.ttf'];
+    assert.ok(!(await tree.getChildren()).some(item => item.label === 'Pending Scope'));
+    h.state.subtreeCoverageGaps = [{
+        targetPath:'/workspace/generated', reasonCode:'directory-runtime-coverage-gap', reason:'Watch failed'
+    }];
+    const items = await tree.getChildren();
+    const pending = items.find(item => item.label === 'Pending Scope');
+    const diagnostic = items.find(item => item.label === 'Monitoring Coverage Limited');
+    assert.ok(pending && items.indexOf(pending) < items.indexOf(diagnostic));
+    assert.equal(pending.command.command, 'diffTracker.manageMonitoringScope');
+    assert.match(pending.description, /2/);
+    assert.match(pending.tooltip, /Apply Saved Request/);
+    assert.match(pending.tooltip, /Restore Effective Configuration/);
+    assert.equal(diagnostic.children.length, 1);
+    const child = diagnostic.children[0];
+    assert.match(child.tooltip, /Watch failed/);
+    assert.doesNotMatch(child.tooltip, /inline action/);
+    assert.equal(child.command.command, 'diffTracker.manageMonitoringScope');
+    assert.equal(child.contextValue, 'coverageDiagnosticPendingScope');
+    h.state.affectedReviews = [];
+    assert.ok((await tree.getChildren()).some(item => item.label === 'Pending Scope'));
+    h.state.pendingScope = undefined;
+    h.state.recheckBlocker = undefined;
+    const restored = await tree.getChildren();
+    assert.ok(!restored.some(item => item.label === 'Pending Scope'));
+    assert.equal(restored.find(item => item.label === 'Monitoring Coverage Limited').children[0].contextValue,
+        'coverageDiagnosticSubtreeRecheck');
+    assert.deepEqual(h.commands, []);
+    assert.deepEqual(h.state.updates, []);
+});
+
 await test('subtree coverage diagnostics are visible and actionable without becoming file review items', async () => {
     const h = harness(null);
     h.state.subtreeCoverageGaps = [{
@@ -385,6 +422,14 @@ await test('Issue #39 tree and status bar consume the same active subtree gaps a
     assert.match(item.text, /Coverage Limited/);
     assert.match(item.tooltip, /1 subtree/);
     assert.ok((await tree.getChildren()).some(row => row.label === 'Monitoring Coverage Limited'));
+    h.state.pendingScope = {scopeRevision:'pending'};
+    for (const listener of listeners) { listener({}); }
+    assert.match(item.tooltip, /Apply Saved Request/);
+    assert.equal(item.command, 'diffTracker.manageMonitoringScope');
+    h.state.pendingScope = undefined;
+    for (const listener of listeners) { listener({}); }
+    assert.doesNotMatch(item.tooltip, /Apply Saved Request/);
+    assert.match(item.text, /Coverage Limited/);
     h.state.subtreeCoverageGaps = [];
     for (const listener of listeners) { listener({fullRefresh:true,baselineChanged:true}); }
     assert.equal((await tree.getChildren()).some(row => row.label === 'Monitoring Coverage Limited'), false);

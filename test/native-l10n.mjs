@@ -104,6 +104,26 @@ test('read-only acknowledgements and cross-branch Keep explain their different e
     assert.match(t(keep), /仍不能跨 Git 分支撤销/);
 });
 
+test('localized pending scope links to the manager and preserves coverage details', async () => {
+    const {tree} = loadRuntime('zh-cn');
+    const tracker = {
+        getTrackedChanges: () => [], getReviewTokens: () => [], getOpaqueReviewTokens: () => [],
+        getUnknownReviewTokens: () => [], getBaselineState: () => 'ready', getIsRecording: () => true,
+        getPendingMonitoringScope: () => ({scopeRevision:'pending'}),
+        getExplicitlyExcludedPendingReviewPaths: () => ['sample.ttf'],
+        getObservationCoverageRecheckBlocker: () => 'Pending',
+        getSubtreeCoverageGaps: () => [{targetPath:'/test/cache',reasonCode:'directory-runtime-coverage-gap',reason:'Original reason'}]
+    };
+    const rows = await new tree.DiffTreeDataProvider(tracker).getChildren();
+    const notice = rows.find(row => row.label === '监控范围待应用');
+    assert.equal(notice.command.command, 'diffTracker.manageMonitoringScope');
+    assert.match(notice.tooltip, /应用已保存的请求.*恢复有效配置/);
+    assert.match(notice.tooltip, /丢弃 1 项待审记录/);
+    const diagnostic = rows.find(row => row.label === '监听覆盖受限').children[0];
+    assert.match(diagnostic.tooltip, /Original reason/);
+    assert.match(diagnostic.tooltip, /请先处理待应用的监控范围/);
+});
+
 test('Change Recording localizes a real Unknown item and preserves review tokens and file paths', async () => {
     const token = { filePath: '/test/Original << untouched.tex', reviewRevision: 'source-token', epoch: 3 };
     const tracker = {

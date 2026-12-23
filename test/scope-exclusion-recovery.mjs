@@ -107,6 +107,28 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
             assert.equal(tracker.getOriginalContent(files.changed), 'original');
         } finally { if (blocked === 'dirty') { vscode.workspace.textDocuments.pop(); } }
     }));
+    test('SCOPE-RECOVERY pending scope refreshes coverage guidance without a file event', () => fixture(async ({tracker, dir, scope}) => {
+        assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status, 'applied');
+        tracker.setSubtreeCoverageGap(path.join(dir, 'work'), 'directory-runtime-coverage-gap', 'Unverified');
+        const request = scopeFor(tracker, 'wholeWorkspace', [{scope:'all',pattern:'/other/'}]);
+        let updates = 0;
+        const subscription = tracker.onDidTrackChanges(() => { updates++; });
+        try {
+            tracker.setPendingMonitoringScope(request);
+            assert.equal(tracker.getPendingMonitoringScope()?.scopeRevision, request.scopeRevision);
+            assert.match(tracker.getObservationCoverageRecheckBlocker(), /Apply Saved Request/);
+            assert.match(tracker.getObservationCoverageRebuildBlocker(), /Restore Effective Configuration/);
+            assert.ok(updates > 0);
+            const initial = updates;
+            tracker.setPendingMonitoringScope(request);
+            assert.equal(updates, initial, 'reading the same scope must not cause a refresh loop');
+            tracker.setPendingMonitoringScope(undefined);
+            assert.ok(updates > initial);
+            assert.equal(tracker.getPendingMonitoringScope(), undefined);
+            assert.equal(tracker.getObservationCoverageRecheckBlocker(), undefined);
+            assert.equal(tracker.getSubtreeCoverageGaps().length, 1);
+        } finally { subscription.dispose(); }
+    }));
     async function withController(tracker, scope, run, options = {}) {
         const oldConfig = vscode.workspace.getConfiguration;
         const oldEvent = vscode.workspace.onDidChangeConfiguration;

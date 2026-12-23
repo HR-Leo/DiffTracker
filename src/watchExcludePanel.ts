@@ -519,6 +519,7 @@ fieldset{margin:12px 0;padding:8px 12px;border:1px solid var(--vscode-panel-bord
 .suffix-entry button{flex-shrink:0}
 #suffix-status{color:var(--vscode-errorForeground)}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#pending-scope{border-left:3px solid var(--vscode-editorWarning-foreground);padding:6px 10px}
 button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:6px 10px;cursor:pointer;border-radius:2px}
 button.secondary{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
 pre{white-space:pre-wrap;word-break:break-word;background:var(--vscode-textCodeBlock-background);padding:8px;font-size:11px}
@@ -527,6 +528,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--vscode-textCodeB
 </head>
 <body>
 <h1>${webviewText('Manage Monitoring Scope')}</h1>
+<p id="pending-scope" role="status" hidden></p>
 <p>${webviewText('Save and Apply validates this draft, confirms expanded access and review discards together, and verifies the resulting observation state. Workspace files are not modified.')}</p>
 <label for="mode">${webviewText('Requested mode')}</label>
 <select id="mode"><option value="rules">${webviewText('Rules')}</option><option value="wholeWorkspace">${webviewText('Whole Workspace')}</option></select>

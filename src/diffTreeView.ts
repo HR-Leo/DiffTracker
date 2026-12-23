@@ -37,7 +37,19 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             const subtreeCoverageGaps = this.diffTracker.getSubtreeCoverageGaps();
             items.push(this.createRecordingItem());
             if (subtreeCoverageGaps.length > 0) {
-                items.push(this.createCoverageDiagnosticItem(subtreeCoverageGaps));
+                const pending = this.diffTracker.getPendingMonitoringScope();
+                if (pending) {
+                    const affected = this.diffTracker.getExplicitlyExcludedPendingReviewPaths(pending).length;
+                    const notice = new TreeItem(t('Pending Scope'), vscode.TreeItemCollapsibleState.None);
+                    notice.iconPath = new vscode.ThemeIcon('settings-gear');
+                    notice.description = affected ? tr`Review first · ${affected} affected review(s)` : t('Review scope first');
+                    notice.tooltip = t('Coverage checks are blocked by a pending scope. In Manage Monitoring Scope, choose Apply Saved Request or Restore Effective Configuration first.') +
+                        (affected ? tr`\nApplying the saved exclusions would discard ${affected} pending review(s) after confirmation.` : '') +
+                        t('\nCheck any remaining coverage warnings separately.');
+                    notice.command = {command:'diffTracker.manageMonitoringScope', title:t('Manage Monitoring Scope')};
+                    items.push(notice);
+                }
+                items.push(this.createCoverageDiagnosticItem(subtreeCoverageGaps, !!pending));
             }
 
             if (changes.length === 0) {
@@ -114,7 +126,7 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
         return Promise.resolve(items);
     }
 
-    private createCoverageDiagnosticItem(diagnostics: SubtreeCoverageDiagnostic[]): TreeItem {
+    private createCoverageDiagnosticItem(diagnostics: SubtreeCoverageDiagnostic[], pending: boolean): TreeItem {
         const recheckBlocker = this.diffTracker.getObservationCoverageRecheckBlocker();
         const item = new TreeItem(t('Monitoring Coverage Limited'), vscode.TreeItemCollapsibleState.Expanded);
         item.iconPath = new vscode.ThemeIcon('warning');
@@ -125,13 +137,17 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             const relative = this.toWorkspaceRelative(diagnostic.targetPath).join('/');
             const child = new TreeItem(relative || displayFileName(diagnostic.targetPath), vscode.TreeItemCollapsibleState.None);
             child.iconPath = new vscode.ThemeIcon('warning');
-            child.contextValue = recheckBlocker ? 'coverageDiagnosticSubtree' : 'coverageDiagnosticSubtreeRecheck';
+            // A quick exclusion would be refused until the saved request is resolved.
+            child.contextValue = pending ? 'coverageDiagnosticPendingScope'
+                : recheckBlocker ? 'coverageDiagnosticSubtree' : 'coverageDiagnosticSubtreeRecheck';
             child.coveragePath = diagnostic.targetPath;
             child.description = diagnostic.reasonCode;
             const recovery = recheckBlocker
                 ? tr`${localizeReason(recheckBlocker)}\nOpen Manage Monitoring Scope to review this requirement.`
                 : t('To check existing observation owners, use Check Observation Coverage. To force a clean watcher-owner handoff and bounded replay, use Rebuild Observation Coverage. Neither operation replaces original review baselines or pending diffs.');
-            child.tooltip = tr`${diagnostic.targetPath}\n${localizeReason(diagnostic.reason)}\n${recovery}\nTo stop monitoring, right-click or use the inline action to save and apply a narrow exclusion. Affected pending reviews require confirmation.`;
+            child.tooltip = pending
+                ? tr`${diagnostic.targetPath}\n${localizeReason(diagnostic.reason)}\n${t('Resolve the pending scope before checking coverage or adding another exclusion.')}`
+                : tr`${diagnostic.targetPath}\n${localizeReason(diagnostic.reason)}\n${recovery}\nTo stop monitoring, right-click or use the inline action to save and apply a narrow exclusion. Affected pending reviews require confirmation.`;
             child.command = {
                 command: 'diffTracker.manageMonitoringScope',
                 title: t('Manage Monitoring Scope')
