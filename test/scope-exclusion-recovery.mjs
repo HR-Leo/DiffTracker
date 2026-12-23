@@ -282,6 +282,45 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
         }));
     }
 
+    for (const conflict of [false, true]) {
+        test(`EXCLUDES #90 stopped Save with an unset-to-empty include (intermediate clear=${conflict})`, () =>
+            fixture(async ({ tracker, scope }) => {
+                tracker.stopRecording();
+                await withController(tracker, scope, async ({ controller, config, hooks, writes, notifyConfiguration }) => {
+                    // Match the single-folder Host: only the prior exclusion is set.
+                    delete config.monitoringScope;
+                    delete config.watchInclude;
+                    hooks.update = async (key, value, publish) => {
+                        if (conflict && key === 'watchInclude') {
+                            delete config.monitoringScope;
+                            delete config.watchExclude;
+                            notifyConfiguration('monitoringScope');
+                            // The next notification and the API response both see
+                            // the proposal. Neither proves who cleared the settings.
+                            config.monitoringScope = 'rules';
+                            config.watchExclude = structuredClone(scope.excludes);
+                        }
+                        await publish();
+                    };
+                    const excludes = [{ scope: 'all', pattern: '/generated-cache/' }, ...scope.excludes];
+                    const outcome = await controller.saveAndApplyScope({ mode: 'rules', includes: [], excludes }, async () => true);
+                    assert.equal(tracker.getIsRecording(), false);
+                    assert.equal(outcome.status, conflict ? 'partial' : 'applied', JSON.stringify(outcome));
+                    assert.equal(outcome.scopeCommitted, !conflict);
+                    assert.deepEqual(writes.map(([key]) => key), conflict
+                        ? ['monitoringScope', 'watchInclude'] : ['monitoringScope', 'watchInclude', 'watchExclude']);
+                    assert.deepEqual(config, { monitoringScope: 'rules', watchInclude: [],
+                        watchExclude: conflict ? scope.excludes : excludes });
+                    assert.deepEqual(controller.getStatus().effective.excludes, conflict ? scope.excludes : excludes);
+                    if (conflict) {
+                        assert.equal(outcome.coverageStatus, 'notRun');
+                        assert.equal(outcome.settingsStatus, 'partial');
+                        assert.match(outcome.reason, /ownership could not be verified/);
+                    }
+                }, { singleFolderAlias: true });
+            }, 'rules', [{ scope: 'all', pattern: '/prior-cache/' }]));
+    }
+
     test('EXCLUDES owned configuration publication completes Save and Apply without another user action', () => fixture(async ({tracker,scope,dir}) => {
         fs.mkdirSync(path.join(dir,'generated-cache'));
         await withController(tracker,scope,async ({controller}) => {

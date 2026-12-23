@@ -1,5 +1,6 @@
 // Test-only, bounded metadata. No resource contents or absolute paths are logged.
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
 const { performance } = require('node:perf_hooks');
 const path = require('node:path');
 const keys = ['monitoringScope', 'watchInclude', 'watchExclude'];
@@ -12,6 +13,61 @@ function canonical(value) {
     return value;
 }
 const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+
+// Only the opt-in, single-folder stopped Save uses this probe. The fixture
+// contains strict JSON. Neither our disk read nor the editor buffer tells us
+// what bytes the workbench's configuration loader read.
+exports.observeSettingsWrite = (vscode, file, began) => {
+    const events = [];
+    let write, watcher, dropped = 0, closed = false;
+    const fingerprint = settings => digest(keys.map(key => settings[key]));
+    const classify = settings => {
+        if (keys.every(key => settings[key] === undefined)) { return 'all-unset'; }
+        const actual = fingerprint(settings);
+        return actual === write.expected ? 'expected' : actual === write.before ? 'before' : 'other';
+    };
+    const parse = text => {
+        if (!text.length) { return 'empty'; }
+        if (text.length > 64 * 1024) { return 'size-limit'; }
+        try {
+            const parsed = JSON.parse(text);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { return 'invalid-object'; }
+            return classify(Object.fromEntries(keys.map(key => [key, parsed[`diffTracker.${key}`]])));
+        } catch { return 'invalid-json'; }
+    };
+    const sample = kind => {
+        if (!write || closed) { return; }
+        if (events.length >= 64) { dropped++; return; }
+        const entry = { ms: Math.round((performance.now() - began) * 10) / 10, kind, key: write.key };
+        try {
+            const config = vscode.workspace.getConfiguration('diffTracker');
+            entry.published = classify(Object.fromEntries(keys.map(key => [key, config.inspect(key).workspaceValue])));
+        } catch { entry.published = 'unavailable'; }
+        try {
+            const doc = vscode.workspace.textDocuments.find(item => item.uri.scheme === 'file' && item.uri.fsPath === file);
+            entry.document = doc ? { version: doc.version, dirty: doc.isDirty, state: parse(doc.getText()) } : null;
+        } catch { entry.document = 'unavailable'; }
+        try {
+            entry.disk = fs.statSync(file).size > 64 * 1024 ? 'size-limit' : parse(fs.readFileSync(file, 'utf8'));
+        } catch { entry.disk = 'read-error'; }
+        events.push(entry);
+    };
+    try {
+        watcher = fs.watch(path.dirname(file), { persistent: false }, (_, name) => {
+            if (String(name) === path.basename(file)) { sample('file-notification'); }
+        });
+        watcher.on('error', () => sample('watch-error'));
+    } catch { events.push({ kind: 'watch-error' }); }
+    return {
+        begin(key, before, expected) { write = { key, before: fingerprint(before), expected: fingerprint(expected) }; },
+        sample,
+        finish() {
+            closed = true;
+            watcher?.close();
+            return { events, dropped, workbenchReadObserved: false };
+        }
+    };
+};
 const category = value => !value ? undefined :
     /dirty|unsaved/i.test(value) ? 'dirty-document' : /unknown.*baseline|baseline.*unknown/i.test(value) ? 'unknown-baseline' :
     /identity|symbolic|boundary|case.sensitivity/i.test(value) ? 'identity' : /changed.*read|read.*changed/i.test(value) ? 'unstable-read' :
@@ -22,6 +78,7 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
     const targets = new Set(files.map(file => vscode.Uri.file(path.join(root, file)).fsPath));
     const began = performance.now(), entries = [], disposables = [], pending = new Set(), waiters = new Set();
     let dropped = 0, disposed = false, tracker, controller, expected;
+    let settingsProbe;
     const relative = file => file === root ? '<root>' : targets.has(file) ? path.relative(root, file).replace(/\\/g, '/') : undefined;
     const inspect = () => {
         try {
@@ -72,6 +129,10 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
     };
     const add = (kind, data = {}) => {
         if (disposed) { return; }
+        if (settingsProbe && ['api-start', 'document-will-save', 'document-save', 'configuration',
+            'api-response', 'api-throw', 'api-rejected', 'owned-setting-return', 'first-action-return'].includes(kind)) {
+            settingsProbe.sample(kind);
+        }
         if (entries.length >= limit) { dropped++; return; }
         entries.push({ ms: Math.round((performance.now() - began) * 10) / 10, kind, ...data });
     };
@@ -105,7 +166,20 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
     return {
         add, inspect, documents, snapshot,
         attachController(value) { controller = value; tracker = value.tracker; },
-        setExpected(value) { expected = digest(value); },
+        setExpected(value, before, key) {
+            expected = digest(value);
+            settingsProbe?.begin(key, before, value);
+        },
+        observeStoppedSave() {
+            if (process.env.DIFF_TRACKER_HOST_TRACE_PUBLICATION === '1') {
+                settingsProbe = exports.observeSettingsWrite(vscode, path.join(root, '.vscode', 'settings.json'), began);
+            }
+        },
+        finishStoppedSave() {
+            if (!settingsProbe) { return; }
+            console.log('HOST-SETTINGS-PUBLICATION', JSON.stringify(settingsProbe.finish()));
+            settingsProbe = undefined;
+        },
         observeApi(config, ...args) {
             const [key] = args;
             const id = {}, started = performance.now(); pending.add(id);
@@ -151,6 +225,6 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
             disposables.push({ dispose() { for (const [name, original] of saved) { DiffTracker.prototype[name] = original; } } });
         },
         dump() { return { entries, dropped, pendingApis: pending.size, expectedVisible: expected === undefined ? undefined : expected === currentDigest(), documents: documents(), state: snapshot() }; },
-        dispose() { disposed = true; for (const disposable of disposables.splice(0)) { disposable.dispose(); } }
+        dispose() { disposed = true; settingsProbe?.finish(); for (const disposable of disposables.splice(0)) { disposable.dispose(); } }
     };
 };

@@ -30,6 +30,18 @@ async function runCoverage() {
 }
 
 exports.run = async () => {
+    try {
+        await run();
+    } catch (error) {
+        if (process.env.DIFF_TRACKER_HOST_PHASE === 'prepare' && process.env.DIFF_TRACKER_HOST_TRACE_WORKSPACE === '1') {
+            const { describeFailure } = require('../workspace-trace.cjs');
+            console.log('HOST-WORKSPACE-FAILURE', JSON.stringify(describeFailure(error)));
+        }
+        throw error;
+    }
+};
+
+async function run() {
     const restart = require('./s4d-restart.test.cjs');
     const phase = process.env.DIFF_TRACKER_HOST_PHASE;
     if (phase === 'reviewable-text') {
@@ -143,4 +155,4 @@ exports.run = async () => {
     if (phase === 'coverage') { return; }
     // The separate restart budgets still belong only to the original session.
     await bounded('S4-D process restart prepare', restart.prepare, 45_000);
-};
+}

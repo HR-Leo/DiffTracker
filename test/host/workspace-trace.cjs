@@ -9,6 +9,26 @@ const { pathToFileURL } = require('node:url');
 const errors = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);
 const errorKind = error => errors.has(error?.code) ? error.code : 'other-error';
 const LIMIT = 128;
+const suiteFiles = new Set(['index.cjs', ...[
+    'extension', 'workspace-edit-creation', 's4d-whole-workspace', 's4d-restart',
+    'deleted-directory-coverage', 's4b-lifecycle', 's4c-handoff', 's4d-handoff-refusal',
+    'audit', 'nested-workspace-coverage', 'nested-recheck-deletion'
+].map(name => `${name}.test.cjs`)]);
+
+// Report the helper AND its caller. A timeout in untilStable alone doesn't
+// identify which predicate failed. Never forward messages, paths or values.
+exports.describeFailure = error => {
+    const kind = error?.code === 'ERR_ASSERTION' ? 'assertion'
+        : /^Timed out waiting for /.test(error?.message) ? 'wait-timeout'
+        : /timed out$|exceeded its deadline$/.test(error?.message) ? 'deadline' : 'error';
+    const frames = [];
+    for (const frame of String(error?.stack ?? '').split('\n')) {
+        const match = /^\s*at .*[/\\]test[/\\]host[/\\]suite[/\\]([\w.-]+):(\d+):\d+\)?$/.exec(frame);
+        if (match && suiteFiles.has(match[1])) { frames.push({ file: match[1], line: Number(match[2]) }); }
+        if (frames.length === 4) { break; }
+    }
+    return { kind, frames };
+};
 
 exports.observeWorkspace = vscode => {
     if (process.env.DIFF_TRACKER_HOST_TRACE_WORKSPACE !== '1') { return { finish() {} }; }
@@ -73,8 +93,13 @@ exports.createLogCollector = ({ workspaceFile, roots, emit = console.log }) => {
             logTime: /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}/.exec(line)?.[0] }); }
     };
     const keys = new Set(['source', 'startedAt', 'events', 'dropped', 'ms', 'kind', 'current', 'added', 'removed',
+        'frames', 'file', 'line', 'observationCount', 'readyObservationCount', 'matchingObservationCount',
+        'rows', 'cohort', 'operation', 'mismatches',
         'disk', 'status', 'bytes', 'declaredRoots', 'expectedRoots', 'physical', 'error']);
     const enums = new Set(['extension-host-disk', 'start', 'finish', 'folders', 'file-notification',
+        'assertion', 'wait-timeout', 'deadline', 'error', ...suiteFiles,
+        'normal', 'git-ignored', 'watcher-excluded', 'text', 'opaque', 'create', 'modify', 'delete',
+        'ready', 'present', 'reviewKind', 'available', 'currentExists', 'currentIdentity', 'token',
         'watch-error', 'size-limit', 'empty', 'invalid-json', 'valid-json', 'read-error',
         'directory', 'other-type', 'other-error', ...errors]);
     const safe = value => {
@@ -89,9 +114,9 @@ exports.createLogCollector = ({ workspaceFile, roots, emit = console.log }) => {
     };
     const consume = (line, channel) => {
         line = line.replace(/\x1b\[[0-9;]*m/g, '');
-        const own = line.indexOf('HOST-WORKSPACE-OBSERVATION ');
-        if (own >= 0 && channel === 'stdout') {
-            try { emit('HOST-WORKSPACE-OBSERVATION', JSON.stringify(safe(JSON.parse(line.slice(own + 27))))); }
+        const own = channel === 'stdout' && /HOST-WORKSPACE-(?:OBSERVATION|FAILURE|S4D) /.exec(line);
+        if (own) {
+            try { emit(own[0].trimEnd(), JSON.stringify(safe(JSON.parse(line.slice(own.index + own[0].length))))); }
             catch { increment('observation-decode-error'); }
             return;
         }
