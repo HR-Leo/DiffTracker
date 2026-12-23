@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.1
+
+### Fixed
+
+- In Rules mode, stop showing stale directory coverage warnings for folders that `.gitignore` excludes and that have no pending review or monitored descendants. Restore the warning if the folder comes back into scope.
+- When a pending scope blocks coverage checks, show **Pending Scope** above **Monitoring Coverage Limited** and point to the saved request before offering another exclusion.
+- Keep a coverage recheck available when a parent folder takes over a child folder's unfinished watcher setup during a burst of file changes.
+- On Linux, distinguish rapidly recreated directories from their previous instances so that file creation evidence and directory watches do not carry over incorrectly.
+- On Windows, handle brief sharing conflicts when saving review comments. If the conversation changed or a reply arrived, preserve it instead of overwriting it.
+
+### 中文
+
+- 在规则模式下，已被 `.gitignore` 排除且没有待审阅内容或受监控子项的目录不再显示过期的覆盖告警。重新纳入监控后，仍待复查的告警会恢复。
+- 当待处理的监控范围阻止覆盖检查时，在覆盖告警上方显示 **Pending Scope**，引导用户先处理已保存的请求，再检查覆盖或添加排除项。
+- 修复批量文件变动时父目录接管尚未完成的子目录监听，可能使父、子目录同时残留覆盖告警的问题。
+- 修复 Linux 快速删除并重建同名目录时，可能沿用旧目录创建证据和监听的问题。
+- Windows 保存批注时可处理短暂的文件占用；如果对话已更改或收到新回复，则保留现有内容，不强行覆盖。
+
 ## 0.9.0
 
 ### New
