@@ -202,11 +202,12 @@ interface ImportedCoverageHandoff {
     bridges: Map<string, ImportedDirectoryWatch>;
     owners: Map<string, SupplementalDirectoryWatch>;
     gaps: Map<string, CoverageGapEvidence | undefined>;
-    stillCurrent: () => boolean;
+    stillCurrent: (onActivity?: () => void) => boolean;
 }
 
 interface DirectoryObservation {
     interruptedHandoffPath?: string;
+    onActivity?: () => void;
     current: () => boolean;
     settlePreparation: () => Promise<boolean>;
     beginProof: (directory: string) => void;
@@ -1414,6 +1415,13 @@ export class DiffTracker {
         const partialScan = state.baselineState === 'building' && !idle;
         const incomplete = missingStoppedReview || partialScan || !rootsMatch || !scopeRootsMatch ||
             configuredScopeNeedsReconciliation || !!watcherCoverageNeedsS4;
+        // Activation installs requested exclusions before loading the session.
+        // Once the validated saved scope matches, it is no longer a pending
+        // change. Directory events must be replayable before activation returns.
+        if (!incomplete && state.effectiveMonitoringScope.kind === 'configured' &&
+            this.pendingMonitoringScope?.scopeRevision === state.effectiveMonitoringScope.scopeRevision) {
+            this.pendingMonitoringScope = undefined;
+        }
         // Older versions could persist an active session with no folders.
         // Restoration bypasses Start, so enforce the same idle boundary here.
         this.isRecording = !incomplete && currentRoots.length > 0 && state.isRecording;
@@ -1692,8 +1700,10 @@ export class DiffTracker {
         // directory observer keeps its restoring guard. Share the bounded
         // watch/scan/persist handoff without treating a directory signal as
         // proof that newly discovered children had an empty before-image.
+        let interruptedByActivity = false;
         const observation: DirectoryObservation = {
             current, budget, created, beginProof:()=>{},
+            onActivity: () => { interruptedByActivity = true; },
             settlePreparation:async()=>{
                 if (!current()) { return false; }
                 const publications = await Promise.allSettled([...this.runtimeBaselinePublications]);
@@ -1705,6 +1715,19 @@ export class DiffTracker {
         const covered = current() && (scope.kind === 'configured' ? this.canReuseSupplementalDirectoryOwner(uri.fsPath,epoch)
             : this.canReuseImportedDirectoryOwner(uri.fsPath,epoch)) &&
             !this.coverageGaps.get(uri.fsPath)?.subtree;
+        // A named write can invalidate the scan after ownership was acquired.
+        // Use the existing second pass and shared budget, not an unbounded retry.
+        // Leave child events (including independent creation evidence) queued.
+        if (!covered && interruptedByActivity && attempts === 0 && restoring === epoch && !observeStopped &&
+            scope.kind === 'configured' && current() && this.canReuseSupplementalDirectoryOwner(uri.fsPath, epoch)) {
+            const repeated = this.restoreEvents.get(uri.fsPath);
+            if (repeated?.kind === 'change' && repeated.reconcileDirectory) {
+                this.restoreEvents.takeForReplay(repeated, true);
+            } else if (repeated || ![...this.restoreEvents.keys()].some(file => this.pathBelongsToRoot(file, uri.fsPath))) {
+                return false;
+            }
+            return this.reconcileQueuedDirectory(uri, epoch);
+        }
         if (!covered && scope.kind === 'legacyV3') {
             this.retainDirectoryPublicationUncertainty(uri.fsPath);
             this.schedulePersistState();
@@ -3526,15 +3549,17 @@ export class DiffTracker {
         const revisions = new Map([...bridges.values(), ...owners.values()].map(entry => [entry, entry.eventRevision ?? 0]));
         const gaps = new Map([...this.coverageGaps].filter(([directory]) => owns(directory))
             .map(([directory, record]) => [directory, record.subtree]));
-        return { bridges, owners, gaps, stillCurrent: () => {
+        return { bridges, owners, gaps, stillCurrent: onActivity => {
             if (!contextCurrent()) { return false; }
+            let changed = false;
             for (const [directory, entry] of bridges) {
                 if (this.importedDirectoryWatchers.get(directory) !== entry || entry.epoch !== epoch ||
-                    !owners.has(directory) || (entry.eventRevision ?? 0) !== revisions.get(entry)) { return false; }
+                    !owners.has(directory)) { return false; }
+                if ((entry.eventRevision ?? 0) !== revisions.get(entry)) { changed = true; }
             }
             for (const [directory, entry] of owners) {
-                if (this.supplementalDirectoryWatchers.get(directory) !== entry || entry.epoch !== epoch ||
-                    (entry.eventRevision ?? 0) !== revisions.get(entry)) { return false; }
+                if (this.supplementalDirectoryWatchers.get(directory) !== entry || entry.epoch !== epoch) { return false; }
+                if ((entry.eventRevision ?? 0) !== revisions.get(entry)) { changed = true; }
                 try {
                     if (!this.supplementalOwnerCurrent(directory, entry)) { return false; }
                 } catch { return false; }
@@ -3543,9 +3568,13 @@ export class DiffTracker {
                 if (owns(directory) && entry.epoch === epoch && bridges.get(directory) !== entry) { return false; }
             }
             for (const [directory, record] of this.coverageGaps) {
-                if (owns(directory) && record.subtree !== gaps.get(directory)) { return false; }
+                if (!owns(directory) || record.subtree === gaps.get(directory)) { continue; }
+                if (record.subtree?.reasonCode !== 'supplemental-watcher-directory-change-gap' ||
+                    !this.restoreEvents.get(directory)?.reconcileDirectory) { return false; }
+                changed = true;
             }
-            return true;
+            if (changed) { onActivity?.(); }
+            return !changed;
         } };
     }
 
@@ -12067,7 +12096,10 @@ export class DiffTracker {
                             }
                             await this.readFileAndUpdate(known, vscode.Uri.file(known), creationIsCurrent);
                         }
-                        if (handoff && !handoff.stillCurrent()) { watchFailed = true; failureReason = watcherFailureReason; }
+                        if (handoff && !handoff.stillCurrent(directoryObservation?.onActivity)) {
+                            watchFailed = true;
+                            failureReason = watcherFailureReason;
+                        }
                     }
                     let watcherFailureProjected = false;
                     if (watchFailed && !scanEvent && creationIsCurrent()) {
@@ -12111,7 +12143,7 @@ export class DiffTracker {
                     } else if (creationIsCurrent()) {
                         // Persistence can yield to native failures or lifecycle
                         // changes. Validate again at the actual release boundary.
-                        if (handoff && !handoff.stillCurrent()) {
+                        if (handoff && !handoff.stillCurrent(directoryObservation?.onActivity)) {
                             await this.markCreatedDirectoryUnavailable(filePath, watcherFailureReason, scanEvent, epoch);
                             return;
                         }

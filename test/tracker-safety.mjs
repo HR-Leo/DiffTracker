@@ -27,6 +27,9 @@ import path from 'node:path';
 import Module, { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'difftracker-safety-'));
+// The first tracker is constructed before its test creates any files. Give the
+// real case-sensitivity probe a name to inspect even when running one test.
+fs.mkdirSync(path.join(root, 'case-probe'));
 const faults = new Map();
 const barriers = new Map();
 function deferred() { let resolve; const promise=new Promise(r=>{resolve=r;}); return {promise,resolve}; }
