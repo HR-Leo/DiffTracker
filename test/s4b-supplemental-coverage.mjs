@@ -902,6 +902,98 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         assert.equal(tracker.getTrackedChange(target)?.currentContent, 'later child');
     }));
 
+    test('Issue #80 a burst on a watched directory publishes one Limited interval and verifies its final contents', () => fixture(async ({tracker,dir}) => {
+        const {blind, child, target} = await lifecycleFixture(tracker, dir);
+        const parent = activeNativeWatcher(nativeDirectoryWatchers, blind);
+        const status = h.createStatusBarManager(tracker);
+        const unseen = path.join(child, 'unproven.txt');
+        const transitions = [];
+        const changes = tracker.onDidTrackChanges(() => {
+            const limited = tracker.getSubtreeCoverageGaps().length > 0;
+            assert.equal(status.statusBarItem.text.includes('Coverage Limited'), limited);
+            if (limited !== transitions.at(-1)) { transitions.push(limited); }
+        });
+        try {
+            for (let i = 1; i <= 6; i++) {
+                fs.writeFileSync(target, `edit ${i}`);
+                if (i === 6) { fs.writeFileSync(unseen, 'no creation evidence'); }
+                parent.listener('change', 'child');
+                assert.match(status.statusBarItem.text, /Coverage Limited/);
+                await delay(60);
+            }
+            await h.waitUntil(() => tracker.directoryObservations.size === 0 && !tracker.getSubtreeCoverageGaps().length);
+            assert.deepEqual(transitions, [true, false]);
+            assert.equal(tracker.getOriginalContent(target), 'before');
+            assert.equal(tracker.getTrackedChange(target)?.currentContent, 'edit 6');
+            assert.equal(tracker.getTrackedChange(unseen)?.reviewKind, 'unknown');
+            assert.equal(status.statusBarItem.command, 'diffTracker.toggleRecording');
+        } finally { changes.dispose(); status.dispose(); }
+    }, 'rules'));
+
+    test('Issue #80 continuous directory notifications cannot postpone the first proof indefinitely', () => fixture(async ({tracker,dir}) => {
+        const {blind, child, target} = await lifecycleFixture(tracker, dir);
+        const parent = activeNativeWatcher(nativeDirectoryWatchers, blind);
+        const gate = h.pause(target, 'read');
+        let reading = false;
+        gate.entered.then(() => { reading = true; });
+        let cleared = 0;
+        let limited = false;
+        const changes = tracker.onDidTrackChanges(() => {
+            const next = tracker.getSubtreeCoverageGaps().length > 0;
+            if (limited && !next) { cleared++; }
+            limited = next;
+        });
+        const notify = () => parent.listener('change', 'child');
+        const interval = setInterval(notify, 50);
+        try {
+            notify();
+            await h.waitUntil(() => reading, 3500);
+            assert.ok(tracker.getSubtreeCoverageGaps().some(gap => gap.targetPath === child),
+                'a deadline may start verification but cannot certify coverage');
+            clearInterval(interval);
+            gate.release();
+            // One more notification within the same burst can follow an
+            // otherwise successful deadline-triggered scan.
+            await delay(80);
+            fs.writeFileSync(target, 'last write of the burst');
+            notify();
+            await h.waitUntil(() => tracker.directoryObservations.size === 0 && !tracker.getSubtreeCoverageGaps().length);
+            assert.equal(cleared, 1, 'do not publish a short Full interval in the middle of the burst');
+            assert.equal(tracker.getTrackedChange(target)?.currentContent, 'last write of the burst');
+            assert.equal(tracker.getOriginalContent(target), 'before');
+        } finally {
+            clearInterval(interval);
+            gate.release();
+            changes.dispose();
+        }
+    }, 'rules'));
+
+    for (const interruption of ['dirty', 'watcher', 'stop']) test(`Issue #80 ${interruption} during a directory burst cannot publish normal coverage`, () => fixture(async ({tracker,dir}) => {
+        const {blind, child, target} = await lifecycleFixture(tracker, dir);
+        const status = h.createStatusBarManager(tracker);
+        const parent = activeNativeWatcher(nativeDirectoryWatchers, blind);
+        try {
+            parent.listener('change', 'child');
+            assert.match(status.statusBarItem.text, /Coverage Limited/);
+            await h.waitUntil(() => tracker.directoryObservations.size === 1);
+            if (interruption === 'dirty') { h.vscode.workspace.textDocuments.push({uri:Uri.file(target),isDirty:true}); }
+            if (interruption === 'watcher') {
+                parent.error(Object.assign(new Error('watch failed'), {code:'EIO'}));
+                assert.ok(tracker.getSubtreeCoverageGaps().some(gap => gap.targetPath === blind));
+            }
+            if (interruption === 'stop') { tracker.stopRecording(); }
+            await h.waitUntil(() => tracker.directoryObservations.size === 0);
+            assert.ok(tracker.getSubtreeCoverageGaps().length > 0);
+            assert.match(status.statusBarItem.text, /Coverage Limited/);
+            assert.equal(status.statusBarItem.command, 'diffTracker.manageMonitoringScope');
+            assert.equal(tracker.getIsRecording(), interruption !== 'stop');
+            assert.equal(tracker.getOriginalContent(target), 'before');
+        } finally {
+            if (interruption === 'dirty') { h.vscode.workspace.textDocuments.pop(); }
+            status.dispose();
+        }
+    }, 'rules'));
+
     test('Issue #55 a file event during directory verification gets a bounded follow-up with the original baseline', () => fixture(async ({tracker,dir}) => {
         const {blind, child, target} = await lifecycleFixture(tracker, dir);
         const owner = activeNativeWatcher(nativeDirectoryWatchers, child);
