@@ -261,7 +261,7 @@ try {
         ...hostOptions,
         extensionTestsEnv: { ...hostOptions.extensionTestsEnv, DIFF_TRACKER_HOST_PHASE: 'prepare' }
     };
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'linux') {
         // The direct-tracker suites use their own storage and mutate workspace
         // membership and watcher hooks. Give them a separate process and two
         // offline fixture roots, not a concurrent tracker in the recording Host.
@@ -303,7 +303,7 @@ try {
         ]);
         const failures = results.filter(result => result.status === 'rejected');
         if (failures.length) {
-            throw new AggregateError(failures.map(result => result.reason), 'Windows Extension Host scenario failed');
+            throw new AggregateError(failures.map(result => result.reason), 'Parallel Extension Host scenario failed');
         }
     } else {
         await runTests(prepare);

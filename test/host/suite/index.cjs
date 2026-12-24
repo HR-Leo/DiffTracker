@@ -113,7 +113,7 @@ async function run() {
     }
     if (phase !== 'prepare' && phase !== 'coverage') { throw new Error(`Unknown Extension Host phase: ${phase}`); }
     const started = Date.now();
-    const parallel = process.platform === 'win32';
+    const parallel = process.platform === 'win32' || process.platform === 'linux';
     const deadline = parallel ? Number(process.env.DIFF_TRACKER_HOST_DEADLINE) : started + 150_000;
     if (!Number.isSafeInteger(deadline) || deadline <= started || deadline - started > 150_000) {
         throw new Error(`Missing or expired Extension Host deadline for ${phase}`);

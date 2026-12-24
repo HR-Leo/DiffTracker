@@ -608,7 +608,7 @@ module.exports = async function runExtensionHostScenario() {
         console.log('PASS HOST-NATIVE-BASELINE virtual baseline documents cannot impersonate file: working documents');
 
         // Whole-file WorkspaceEdit/save participates in native editor Undo/Redo.
-        if (process.platform === 'win32') {
+        if (process.env.DIFF_TRACKER_HOST_DEADLINE) {
             // The other Host can still own focus. Keep the original shared
             // deadline, but do not dispatch editor commands across two windows.
             const coverageExited = process.env.DIFF_TRACKER_HOST_COVERAGE_EXIT;
