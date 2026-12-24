@@ -175,6 +175,10 @@ function document(p) {
             return { text: lines[i], range: new Range(i,0,i,lines[i].length), rangeIncludingLineBreak:new Range(new Position(i,0),end) };
         },
         async save() {
+            if (!this.isDirty) {
+                await boundary(p, 'cleanSave');
+                return !fault(p, 'sessionReadonly');
+            }
             counters.save++;
             await boundary(p,'save');
             if (fault(p,'save') === false) return false;
@@ -1300,25 +1304,46 @@ for (const save of [false, true]) {
         assert.deepEqual(tracker.getReviewToken(p), token);
     });
 }
-test('ISSUE-101 a new edit while the source editor opens must not be replaced or saved', async () => {
+test('ISSUE-101 a new edit during background writability checks must not be replaced or saved', async () => {
     const p = file();
     seed(p, 'base\n', 'changed\n'); await scan(p);
     const doc = document(p), token = tracker.getReviewToken(p);
     const draft = await tracker.prepareCurrentTextEdit(token);
-    const gate = pause(p, 'show');
+    const gate = pause(p, 'cleanSave');
     const before = { ...counters };
     const operation = tracker.applyCurrentTextEdit(draft, 'obsolete', true);
     try {
-        await Promise.race([gate.entered, operation.then(() => { throw new Error('Source editor was bypassed'); })]);
-        doc.text = 'typing during open'; doc.version++; doc.isDirty = true;
+        await Promise.race([gate.entered, operation.then(() => { throw new Error('Background check was bypassed'); })]);
+        doc.text = 'typing during check'; doc.version++; doc.isDirty = true;
     } finally { gate.release(); }
     assert.equal((await operation).status, 'conflict');
-    assert.equal(doc.getText(), 'typing during open');
+    assert.equal(doc.getText(), 'typing during check');
     assert.equal(disk(p), 'changed\n');
     assert.equal(counters.apply, before.apply);
     assert.equal(counters.save, before.save);
 });
+test('ISSUE-101 visible source uses its own editor and honors a session lock without a save probe', async () => {
+    const p = file();
+    seed(p, 'base\n', 'changed\n'); await scan(p);
+    const doc = document(p), token = tracker.getReviewToken(p);
+    const draft = await tracker.prepareCurrentTextEdit(token);
+    const save = doc.save;
+    doc.save = async () => { throw new Error('do not probe a visible model'); };
+    vscode.window.visibleTextEditors.push(await vscode.window.showTextDocument(doc));
+    faults.set(p, { sessionReadonly: true });
+    try {
+        const result = await tracker.applyCurrentTextEdit(draft, 'must not be written', true);
+        assert.equal(result.status, 'conflict');
+        assert.equal(doc.getText(), 'changed\n');
+        assert.equal(doc.isDirty, false);
+        assert.equal(disk(p), 'changed\n');
+    } finally {
+        vscode.window.visibleTextEditors.pop();
+        doc.save = save;
+    }
+});
 for (const event of ['stop', 'dirty', 'version', 'closed', 'baseline', 'disk', 'missing', 'read-only',
+    'unreported disk write during edit', 'permission revoked during edit',
     'untrusted', 'navigation', 'binary', 'BOM', 'oversize', 'save failure', 'save participant', 'late typing']) {
     test(`ISSUE-101 current-side edit refuses ${event} and preserves newer work`, async () => {
         const p = file();
@@ -1343,7 +1368,21 @@ for (const event of ['stop', 'dirty', 'version', 'closed', 'baseline', 'disk', '
         if (event === 'save failure') { faults.set(p, { save: false }); }
         if (event === 'save participant') {
             const save = doc.save.bind(doc);
-            doc.save = () => { doc.text = 'formatted'; doc.version++; return save(); };
+            doc.save = () => {
+                if (doc.isDirty) { doc.text = 'formatted'; doc.version++; }
+                return save();
+            };
+        }
+        if (event === 'unreported disk write during edit' || event === 'permission revoked during edit') {
+            vscode.workspace.applyEdit = async edit => {
+                const applied = await apply(edit);
+                if (event === 'permission revoked during edit') {
+                    faults.set(p, { permissions: vscode.FilePermission.Readonly });
+                } else {
+                    fs.writeFileSync(p, 'outside\n'); // Same length as "changed\n".
+                }
+                return applied;
+            };
         }
         if (event === 'late typing') {
             vscode.workspace.applyEdit = async edit => {
@@ -1356,11 +1395,13 @@ for (const event of ['stop', 'dirty', 'version', 'closed', 'baseline', 'disk', '
         try {
             const result = await tracker.applyCurrentTextEdit(draft, input, true, () => event !== 'navigation');
             assert.notEqual(result.status, 'success');
-            const edited = ['save failure', 'save participant', 'late typing'].includes(event);
+            const edited = ['save failure', 'save participant', 'late typing',
+                'unreported disk write during edit', 'permission revoked during edit'].includes(event);
             assert.equal(counters.apply, before.apply + Number(edited));
             assert.equal(counters.save, before.save + Number(['save failure', 'save participant'].includes(event)));
             if (edited) { assert.equal(result.bufferChanged, true); }
             if (event === 'missing') { assert.equal(fs.existsSync(p), false); }
+            else if (event === 'unreported disk write during edit') { assert.equal(disk(p), 'outside\n'); }
             else { assert.equal(disk(p), event === 'disk' ? 'newer disk' : event === 'save participant' ? 'formatted' : 'changed\n'); }
             if (event === 'dirty') { assert.equal(doc.getText(), 'my unsaved edit'); }
             if (event === 'late typing') { assert.equal(doc.getText(), 'typed during edit'); }
@@ -1384,6 +1425,7 @@ for (const source of ['block', 'webview']) {
             try {
                 if (observation === 'own save') {
                     doc.save = async () => {
+                        if (!doc.isDirty) { return save(); }
                         fs.writeFileSync(p, doc.getText());
                         await tracker.onExternalFileChanged(doc.uri);
                         return save();

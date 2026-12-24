@@ -511,6 +511,9 @@ export class WebviewDiffPanel {
         const diffsBundleUri = webview.asWebviewUri(
             vscode.Uri.joinPath(this.extensionUri, 'webview', 'diffs-bundle.js')
         );
+        const textEditorUri = webview.asWebviewUri(
+            vscode.Uri.joinPath(this.extensionUri, 'webview', 'currentTextEditor.js')
+        );
         const cspSource = webview.cspSource;
 
         return /* html */ `<!DOCTYPE html>
@@ -598,7 +601,14 @@ export class WebviewDiffPanel {
             color: var(--vscode-foreground, #ccc);
             align-self: center;
         }
-        .file-navigation { display: flex; gap: 2px; }
+        .file-navigation { display: flex; gap: 4px; margin-left: auto; }
+        .edit-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: inherit; }
+        .file-navigation button {
+            background: #08766f;
+            color: #fff;
+            border: 1px solid var(--vscode-contrastBorder, transparent);
+        }
+        .file-navigation button:not(:disabled):hover { background: #096560; }
         button:focus-visible, .hunk-actions:focus {
             outline: 2px solid var(--vscode-focusBorder, #007acc);
             outline-offset: 2px;
@@ -606,49 +616,89 @@ export class WebviewDiffPanel {
         .hunk-actions .btn-prev-change, .hunk-actions .btn-next-change {
             background: var(--vscode-button-secondaryBackground, #3a3d41);
             color: var(--vscode-button-secondaryForeground, #ccc);
+            justify-content: center;
+            min-width: 36px;
+            font-size: 14px;
+            line-height: 1;
         }
         .hunk-actions button:not(:disabled):hover { filter: brightness(1.15); }
         @media (max-width: 780px) {
-            .hunk-actions button .shortcut, .hunk-actions button .nav-label { display: none; }
+            .hunk-actions button .shortcut { display: none; }
+            .hunk-actions .btn-prev-change, .hunk-actions .btn-next-change { min-width: 32px; }
+            .toolbar .filename { order: -2; flex: 1; max-width: none; }
+            .toolbar .file-navigation { order: -1; }
+            .toolbar .spacer { flex-basis: 100%; height: 0; }
         }
         @media (max-width: 620px) {
             .toolbar { gap: 4px; padding: 6px; }
             .toolbar button { padding-inline: 6px; }
-            .toolbar .filename { flex: 1; max-width: none; }
-            .toolbar .spacer { flex-basis: 100%; height: 0; }
         }
         #review-body { flex: 1; min-height: 0; display: flex; }
-        #edit-pane:not([hidden]) {
-            display: flex;
-            flex: 0 0 44%;
-            min-width: 0;
-            min-height: 0;
-            flex-direction: column;
-            border-left: 1px solid var(--vscode-editorGroup-border, #444);
-        }
-        #edit-pane label { font-size: 12px; margin-right: auto; }
         #edit-status:not(:empty) {
             padding: 6px 12px;
             color: var(--vscode-editorWarning-foreground, #cca700);
             background: var(--vscode-textBlockQuote-background, #272727);
         }
-        #current-editor {
-            flex: 1;
-            width: 100%;
+        #inline-editor:not([hidden]) {
+            display: flex;
+            flex: 1 1 0;
+            min-width: 0;
             min-height: 0;
-            padding: 10px;
-            resize: none;
-            border: 0;
+            --gutter: calc(var(--digits, 2) * 1ch + 20px);
             background: var(--vscode-editor-background, #1e1e1e);
             color: var(--vscode-editor-foreground, #d4d4d4);
             font: var(--vscode-editor-font-size, 13px)/1.55 var(--vscode-editor-font-family, monospace);
+            font-variant-ligatures: none;
+        }
+        .code-column {
+            position: relative;
+            overflow: hidden;
+            flex: 1 1 0;
+        }
+        .code-column + .code-column { border-left: 1px solid var(--vscode-editorGroup-border, #444); }
+        .code-column textarea, .line-metrics {
+            position: absolute;
+            top: 0;
+            left: var(--gutter);
+            padding: 0 10px 0 0;
+            border: 0;
+            font: inherit;
+            font-variant-ligatures: none;
             tab-size: 4;
+            white-space: pre-wrap;
+            overflow-wrap: break-word;
         }
-        #current-editor:focus { outline: 1px solid var(--vscode-focusBorder, #007acc); outline-offset: -1px; }
-        @media (max-width: 870px) {
-            #review-body { flex-direction: column; }
-            #edit-pane:not([hidden]) { flex-basis: 50%; border-left: 0; border-top: 1px solid var(--vscode-editorGroup-border, #444); }
+        .line-metrics { visibility: hidden; pointer-events: none; }
+        .code-column textarea {
+            width: calc(100% - var(--gutter));
+            height: 100%;
+            padding-block: 8px 28px;
+            resize: none;
+            color: inherit;
+            caret-color: var(--vscode-editorCursor-foreground, currentColor);
+            background: transparent;
+            outline: none;
         }
+        .code-column textarea[wrap="off"] { white-space: pre; overflow-wrap: normal; }
+        .code-column:focus-within { outline: 1px solid var(--vscode-focusBorder, #007acc); outline-offset: -1px; }
+        .line-marks { position: absolute; inset: 0; pointer-events: none; user-select: none; }
+        .line-marks > div {
+            position: absolute;
+            width: 100%;
+            padding-right: calc(100% - var(--gutter) + 10px);
+            color: var(--vscode-editorLineNumber-foreground, #858585);
+            text-align: right;
+        }
+        .line-marks .added {
+            box-shadow: inset 3px 0 var(--vscode-editorGutter-addedBackground, #238636);
+            background: var(--vscode-diffEditor-insertedLineBackground, rgba(46, 160, 67, .18));
+        }
+        .line-marks .removed {
+            box-shadow: inset 3px 0 var(--vscode-editorGutter-deletedBackground, #e5534b);
+            background: var(--vscode-diffEditor-removedLineBackground, rgba(248, 81, 73, .18));
+        }
+        .deletion-above { box-shadow: inset 0 2px var(--vscode-editorGutter-deletedBackground, #e5534b); }
+        .deletion-below { box-shadow: inset 0 -2px var(--vscode-editorGutter-deletedBackground, #e5534b); }
         #diff-container {
             flex: 1;
             min-width: 0;
@@ -731,23 +781,33 @@ export class WebviewDiffPanel {
             font-size: 9px;
             padding-left: 2px;
         }
+        @media (max-width: 360px) {
+            .hunk-actions { right: 4px; gap: 2px; }
+            .hunk-actions button { padding-inline: 4px; }
+        }
     </style>
 </head>
 <body>
     <div class="toolbar">
-        <div class="file-navigation">
-            <button id="btn-prev-file" class="secondary" disabled>← ${webviewText('Previous file')}</button>
-            <button id="btn-next-file" class="secondary" disabled>${webviewText('Next file')} →</button>
-        </div>
         <span id="filename" class="filename" title="${escapedFileName}">${escapedFileName}</span>
         <div class="spacer"></div>
         <button id="btn-split" class="secondary">${webviewText('Split')}</button>
         <button id="btn-unified" class="secondary">${webviewText('Unified')}</button>
         <button id="btn-wrap" class="secondary">${webviewText('Wrap')}</button>
         <button id="btn-expand" class="secondary">${webviewText('Expand')}</button>
-        <button id="btn-edit-current" class="secondary" hidden>${webviewText('Edit current')}</button>
+        <button id="btn-edit-current" class="secondary" title="${webviewText('Double-click a current line to edit it here')}" hidden>${webviewText('Edit current')}</button>
+        <div id="edit-actions" class="edit-actions" hidden>
+            <button id="btn-preview-edit" class="secondary">${webviewText('Preview')}</button>
+            <button id="btn-discard-edit" class="secondary">${webviewText('Discard draft')}</button>
+            <button id="btn-apply-edit" class="secondary">${webviewText('Continue in editor')}</button>
+            <button id="btn-save-edit">${webviewText('Save')}</button>
+        </div>
         <button id="btn-keep-all" class="btn-keep-all">${webviewText('Keep All')}</button>
         <button id="btn-reject-all" class="btn-reject-all">${webviewText('Reject All')}</button>
+        <div class="file-navigation">
+            <button id="btn-prev-file" disabled>${webviewText('Previous')}</button>
+            <button id="btn-next-file" disabled>${webviewText('Next')}</button>
+        </div>
     </div>
     <div id="source-note" role="status" style="padding: 4px 12px;"></div>
     <div id="edit-status" role="status" aria-live="polite"></div>
@@ -755,18 +815,22 @@ export class WebviewDiffPanel {
         <div id="diff-container">
             <div class="loading">${webviewText('Loading diff...')}</div>
         </div>
-        <section id="edit-pane" hidden>
-            <div class="toolbar">
-                <label for="current-editor">${webviewText('Current text draft')}</label>
-                <button id="btn-discard-edit" class="secondary">${webviewText('Discard draft')}</button>
-                <button id="btn-apply-edit" class="secondary">${webviewText('Continue in editor')}</button>
-                <button id="btn-save-edit">${webviewText('Save')}</button>
+        <div id="inline-editor" hidden>
+            <div class="code-column">
+                <div class="line-marks" aria-hidden="true"></div>
+                <pre class="line-metrics" aria-hidden="true"></pre>
+                <textarea id="original-text" wrap="off" spellcheck="false" aria-label="${webviewText('Original text')}" readonly></textarea>
             </div>
-            <textarea id="current-editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="edit-status"></textarea>
-        </section>
+            <div class="code-column">
+                <div class="line-marks" aria-hidden="true"></div>
+                <pre class="line-metrics" aria-hidden="true"></pre>
+                <textarea id="current-editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="${webviewText('Current text draft')}" aria-describedby="edit-status"></textarea>
+            </div>
+        </div>
     </div>
 
     <script src="${diffsBundleUri}"></script>
+    <script src="${textEditorUri}"></script>
     <script>
         const messages = ${this.serializeForInlineScript(webviewDictionary())};
         const t = (key, ...args) => {
@@ -790,9 +854,12 @@ export class WebviewDiffPanel {
         const btnKeepAll = document.getElementById('btn-keep-all');
         const btnRejectAll = document.getElementById('btn-reject-all');
         const btnEdit = document.getElementById('btn-edit-current');
-        const editPane = document.getElementById('edit-pane');
+        const editSurface = document.getElementById('inline-editor');
+        const editActions = document.getElementById('edit-actions');
+        const btnPreview = document.getElementById('btn-preview-edit');
         const editStatus = document.getElementById('edit-status');
         const editor = document.getElementById('current-editor');
+        const sourceEditor = window.createCurrentTextEditor(editSurface, document.getElementById('original-text'), editor);
         const btnDiscard = document.getElementById('btn-discard-edit');
         const btnApply = document.getElementById('btn-apply-edit');
         const btnSave = document.getElementById('btn-save-edit');
@@ -844,6 +911,8 @@ export class WebviewDiffPanel {
         let serverMutationBusy = false;
         let editingEnabled = ${!!vscode.workspace.isTrusted && this.diffTracker.getIsRecording()};
         let editRequest = null;
+        let editPosition;
+        let pendingReveal;
         let draft = null;
         let previewTimer;
         let requestSequence = 0;
@@ -885,8 +954,8 @@ export class WebviewDiffPanel {
             const locked = isMutationLocked() || !hasFileChange;
             btnPrevFile.disabled = locked || !navigation.previous;
             btnNextFile.disabled = locked || !navigation.next;
-            btnPrevFile.title = navigation.previous || t('Previous file');
-            btnNextFile.title = navigation.next || t('Next file');
+            btnPrevFile.title = navigation.previous || t('Previous');
+            btnNextFile.title = navigation.next || t('Next');
         }
 
         function navigateFile(direction) {
@@ -904,13 +973,17 @@ export class WebviewDiffPanel {
             btnEdit.hidden = !editingEnabled || !hasFileChange || isDeleted || currentExists === false ||
                 !!largeFileReminder || reviewKind !== 'text' || !reviewToken || !!unavailableReason || !!draft;
             btnEdit.disabled = !textReady;
-            editPane.hidden = !draft;
-            editor.wrap = currentWrap ? 'soft' : 'off';
+            editSurface.hidden = !draft || draft.preview;
+            container.hidden = !editSurface.hidden;
+            btnExpand.hidden = !editSurface.hidden;
+            editActions.hidden = !draft;
+            btnPreview.textContent = draft?.preview ? t('Resume editing') : t('Preview');
+            btnPreview.disabled = !!editRequest || !!draft?.stale;
             editor.readOnly = !!editRequest || !!draft?.stale;
             btnSave.disabled = btnApply.disabled = !draft || editor.readOnly || serverMutationBusy;
             btnDiscard.disabled = !!editRequest;
-            btnKeepAll.hidden = !!largeFileReminder && !largeFileReminder.pending;
-            btnRejectAll.hidden = !!largeFileReminder;
+            btnKeepAll.hidden = !!draft || (!!largeFileReminder && !largeFileReminder.pending);
+            btnRejectAll.hidden = !!draft || !!largeFileReminder;
             btnKeepAll.textContent = largeFileReminder ? t('Acknowledge Reminder') : reviewKind === 'opaque' ? t('Acknowledge') : t('Keep All');
             btnKeepAll.title = largeFileReminder
                 ? t('Dismiss this metadata reminder only; preserve prior review evidence and Undo')
@@ -921,12 +994,45 @@ export class WebviewDiffPanel {
             btnRejectAll.disabled = !textReady;
         }
 
-        btnEdit.addEventListener('click', () => {
+        function beginEdit(position) {
+            if (draft?.preview && !draft.stale && !editRequest) {
+                draft.preview = false;
+                renderDiff(currentStyle);
+                sourceEditor.focus(position);
+                return;
+            }
             if (btnEdit.hidden || btnEdit.disabled || isMutationLocked()) { return; }
+            editPosition = position;
             editRequest = createRequestId('beginEdit');
             editStatus.textContent = '';
             updateToolbarMutationState();
             vscode.postMessage({ command: 'beginEdit', filePath, viewGeneration, reviewToken, requestId: editRequest });
+        }
+
+        btnEdit.addEventListener('click', () => beginEdit());
+        container.addEventListener('dblclick', event => {
+            if (event.button !== 0 || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) { return; }
+            const path = event.composedPath();
+            const content = path.find(node => node.hasAttribute?.('data-column-content'));
+            const row = content?.closest('[data-line]');
+            const code = row?.closest('[data-code]');
+            if (!code || code.hasAttribute('data-deletions') || row.dataset.lineType === 'change-deletion') { return; }
+            const line = toPositiveInt(row.dataset.line);
+            if (!line) { return; }
+            // The renderer can split a word across nested highlighting spans.
+            // Measure the selection relative to the row, never the line number.
+            const selection = content.getRootNode().getSelection?.() ?? window.getSelection();
+            const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+            let start = 0, end = 0;
+            if (range && content.contains(range.startContainer) && content.contains(range.endContainer)) {
+                const prefix = document.createRange();
+                prefix.selectNodeContents(content);
+                prefix.setEnd(range.startContainer, range.startOffset);
+                start = prefix.toString().length;
+                end = start + range.toString().length;
+            }
+            beginEdit({ line, start, end, top: row.getBoundingClientRect().top,
+                left: code.scrollLeft });
         });
 
         function applyDraft(save) {
@@ -939,9 +1045,10 @@ export class WebviewDiffPanel {
 
         function closeDraft() {
             if (previewTimer !== undefined) { clearTimeout(previewTimer); }
+            if (!editSurface.hidden) { pendingReveal = sourceEditor.position(); }
             draft = null;
             editRequest = null;
-            editor.value = '';
+            sourceEditor.reset();
             editStatus.textContent = '';
             renderDiff(currentStyle);
         }
@@ -953,23 +1060,21 @@ export class WebviewDiffPanel {
                 return rect && viewport && rect.bottom >= viewport.top && rect.top <= viewport.bottom;
             });
             const line = (visible || changeBlocks[0])?.startLine || 1;
-            draft = { id: message.editId, reviewToken: message.reviewToken, stale: false };
-            const contents = message.content.replace(/\\r\\n?/g, '\\n');
-            editor.value = contents;
+            draft = { id: message.editId, reviewToken: message.reviewToken, baseline: oldFile.contents,
+                stale: false, preview: false };
+            editor.value = message.content.replace(/\\r\\n?/g, '\\n');
             renderDiff(currentStyle);
-            let offset = 0;
-            for (let i = 1; i < line; i++) {
-                const newline = contents.indexOf('\\n', offset);
-                if (newline < 0) { offset = contents.length; break; }
-                offset = newline + 1;
-            }
-            editor.setSelectionRange?.(offset, offset);
-            editor.focus();
-            const lineHeight = parseFloat(window.getComputedStyle?.(editor)?.lineHeight) || 20;
-            editor.scrollTop = Math.max(0, (line - 1) * lineHeight - editor.clientHeight / 3);
-            editor.scrollLeft = 0;
+            sourceEditor.focus(editPosition ?? { line });
+            editPosition = undefined;
         }
 
+        btnPreview.addEventListener('click', () => {
+            if (!draft || btnPreview.disabled) { return; }
+            if (!draft.preview) { pendingReveal = sourceEditor.position(); }
+            draft.preview = !draft.preview;
+            renderDiff(currentStyle);
+            if (!draft.preview) { editor.focus({ preventScroll: true }); }
+        });
         btnSave.addEventListener('click', () => applyDraft(true));
         btnApply.addEventListener('click', () => applyDraft(false));
         btnDiscard.addEventListener('click', () => {
@@ -979,18 +1084,39 @@ export class WebviewDiffPanel {
             btnEdit.focus();
         });
         editor.addEventListener('keydown', event => {
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !event.isComposing) {
-                event.preventDefault();
-                applyDraft(true);
+            if (!draft || editor.readOnly || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) { return; }
+            const key = event.key.toLowerCase();
+            if (key === 'z' || (key === 'y' && !event.shiftKey)) {
+                // Keep native textarea Undo/Redo local. Letting this bubble to
+                // the Webview host cancels it and routes it through the workbench.
+                event.stopPropagation();
             }
         });
-        editor.addEventListener('input', () => {
-            if (!draft || editor.readOnly) { return; }
+        document.addEventListener('keydown', event => {
+            if (!draft || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey ||
+                event.isComposing || event.key.toLowerCase() !== 's') { return; }
+            event.stopPropagation();
+            event.preventDefault();
+            applyDraft(true);
+        });
+        function refreshEditedLines(event) {
+            if (!draft || editor.readOnly || event?.isComposing) { return; }
             clearTimeout(previewTimer);
             previewTimer = setTimeout(() => {
-                if (draft && !draft.stale) { renderDiff(currentStyle); }
-            }, 180);
-        });
+                if (draft && !draft.stale && !draft.preview) { updateEditedLines(); }
+            }, 100);
+        }
+        editor.addEventListener('input', refreshEditedLines);
+        editor.addEventListener('compositionstart', () => clearTimeout(previewTimer));
+        editor.addEventListener('compositionend', refreshEditedLines);
+
+        function updateEditedLines() {
+            const baseline = draft.baseline;
+            const contents = editor.value;
+            const meta = baseline === contents ? undefined :
+                parseDiffFromFile({ ...oldFile, contents: baseline }, { ...newFile, contents });
+            sourceEditor.update(baseline, meta, currentStyle, currentWrap);
+        }
 
         function formatBytes(value) {
             if (!Number.isFinite(value)) return '';
@@ -1339,8 +1465,8 @@ export class WebviewDiffPanel {
                 const button = document.createElement('button');
                 button.className = name;
                 button.title = label;
-                button.ariaLabel = label;
-                button.innerHTML = arrow + '<span class="nav-label">' + label + '</span>';
+                button.setAttribute('aria-label', label);
+                button.textContent = arrow;
                 button.disabled = !targetId;
                 button.addEventListener('click', event => {
                     event.stopPropagation();
@@ -1386,8 +1512,23 @@ export class WebviewDiffPanel {
         }
 
         function renderDiff(style) {
+            currentStyle = style;
+            btnSplit.classList.toggle('secondary', style !== 'split');
+            btnUnified.classList.toggle('secondary', style !== 'unified');
+            btnWrap.classList.toggle('secondary', !currentWrap);
+            btnExpand.classList.toggle('secondary', !currentExpandAll);
+            if (draft && (!draft.preview || draft.stale)) {
+                draft.preview = false;
+                updateToolbarMutationState();
+                updateEditedLines();
+                return;
+            }
             rendererLabelObserver?.disconnect();
             rendererLabelObserver = undefined;
+            // Hidden nodes report zero offsets. Restore the review viewport
+            // before taking its scroll snapshot for the new diff.
+            editSurface.hidden = true;
+            container.hidden = false;
             const scrollTop = container.scrollTop;
             const scrollLeft = container.scrollLeft;
             fileDiffInstance?.cleanUp?.();
@@ -1398,7 +1539,6 @@ export class WebviewDiffPanel {
             const sourceNotice = document.getElementById('source-note');
             sourceNotice.textContent = sourceNote;
             sourceNotice.hidden = !sourceNote;
-            currentStyle = style;
             container.innerHTML = '';
 
             if (largeFileReminder) {
@@ -1496,11 +1636,22 @@ export class WebviewDiffPanel {
 
             container.scrollTop = scrollTop;
             container.scrollLeft = scrollLeft;
+            if (pendingReveal) {
+                // An edit acknowledgement and a tracked-file refresh can arrive
+                // together. Position only the last mounted renderer.
+                window.requestAnimationFrame(() => {
+                    if (currentRender !== reviewed || container.hidden || !pendingReveal) { return; }
+                    const { line, top, left } = pendingReveal;
+                    pendingReveal = undefined;
+                    const root = container.querySelector('diffs-container')?.shadowRoot;
+                    const code = root?.querySelector('[data-code]:not([data-deletions])');
+                    const row = code?.querySelector('[data-line="' + line + '"]:not([data-line-type="change-deletion"])');
+                    if (!row) { return; }
+                    container.scrollTop += row.getBoundingClientRect().top - top;
+                    code.scrollLeft = left;
+                });
+            }
             localizeRendererLabels();
-            btnSplit.classList.toggle('secondary', style !== 'split');
-            btnUnified.classList.toggle('secondary', style !== 'unified');
-            btnWrap.classList.toggle('secondary', !currentWrap);
-            btnExpand.classList.toggle('secondary', !currentExpandAll);
             updateToolbarMutationState();
         }
 
@@ -1604,7 +1755,9 @@ export class WebviewDiffPanel {
                 if (switchedView) {
                     draft = null;
                     editRequest = null;
-                    editor.value = '';
+                    editPosition = undefined;
+                    pendingReveal = undefined;
+                    sourceEditor.reset();
                     editStatus.textContent = '';
                 }
                 viewGeneration = message.viewGeneration;

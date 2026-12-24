@@ -196,6 +196,17 @@ module.exports = async function nativeReviewCheckpoint() {
         const updated = CURRENT_A.replace('alpha value=NEW', 'alpha value=edited');
         const originalEdit = panel.diffTracker.applyCurrentTextEdit;
         let editResult;
+        const beforeTabs = vscode.window.tabGroups.all.flatMap(group => group.tabs);
+        const opened = [];
+        const observedTabs = vscode.window.tabGroups.onDidChangeTabs(event => {
+            for (const tab of event.opened) {
+                opened.push({ label: tab.label, active: tab.isActive, dirty: tab.isDirty,
+                    source: tab.input instanceof vscode.TabInputText && tab.input.uri.fsPath === working.uri.fsPath });
+            }
+        });
+        const saves = [];
+        const observedSaves = vscode.workspace.onWillSaveTextDocument(event => saves.push(event.document.uri.fsPath));
+        assert.ok(!vscode.window.visibleTextEditors.some(editor => editor.document === working));
         panel.diffTracker.applyCurrentTextEdit = async function(...args) {
             editResult = await originalEdit.apply(this, args);
             return editResult;
@@ -203,8 +214,15 @@ module.exports = async function nativeReviewCheckpoint() {
         try {
             await panel.handleMessage({ ...target, command: 'applyEdit', editId: 'editable-A',
                 requestId: 'save-A', text: updated, save: true });
-        } finally { delete panel.diffTracker.applyCurrentTextEdit; }
+        } finally {
+            observedTabs.dispose();
+            observedSaves.dispose();
+            delete panel.diffTracker.applyCurrentTextEdit;
+        }
         assert.equal(editResult?.status, 'success', editResult?.reason);
+        assert.deepEqual(opened, [], `Unexpected tabs during Webview Save: ${JSON.stringify(opened)}`);
+        assert.deepEqual(vscode.window.tabGroups.all.flatMap(group => group.tabs), beforeTabs);
+        assert.deepEqual(saves, [working.uri.fsPath], 'run save participants exactly once, on the edited file');
         assert.equal(panel.currentEdit?.id, undefined);
         assert.equal(working.isDirty, false);
         assert.equal(read(A), updated);

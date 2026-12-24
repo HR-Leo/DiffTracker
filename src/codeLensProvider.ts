@@ -145,7 +145,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
                 // Previous block
                 if (index > 0) {
                     codeLenses.push(new vscode.CodeLens(range, {
-                        title: '↑',
+                        title: t('↑ Previous'),
                         command: 'diffTracker.goToBlock',
                         arguments: [filePath, blocks[index - 1].blockId],
                         tooltip: t('Go to previous change block')
@@ -154,7 +154,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
 
                 // Block counter
                 codeLenses.push(new vscode.CodeLens(range, {
-                    title: `${blockNum} of ${totalBlocks}`,
+                    title: `${blockNum} / ${totalBlocks}`,
                     command: '',
                     arguments: []
                 }));
@@ -162,7 +162,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
                 // Next block
                 if (index < totalBlocks - 1) {
                     codeLenses.push(new vscode.CodeLens(range, {
-                        title: '↓',
+                        title: t('↓ Next'),
                         command: 'diffTracker.goToBlock',
                         arguments: [filePath, blocks[index + 1].blockId],
                         tooltip: t('Go to next change block')

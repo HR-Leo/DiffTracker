@@ -15045,16 +15045,18 @@ export class DiffTracker {
                 return this.actionResult(filePath, 'failed', 'Only supported UTF-8 text up to 5 MiB can be applied');
             }
             if (next === content) { return this.actionResult(filePath, 'success'); }
-            // WorkspaceEdit can mutate a background model even when the user
-            // made it read-only for this session. Let its text editor enforce
-            // that restriction and verify the model, including on a true result.
-            const editor = vscode.window.visibleTextEditors.find(value => value.document === document) ??
-                await vscode.window.showTextDocument(document, {
-                    viewColumn: vscode.ViewColumn.Beside, preserveFocus: true, preview: false
-                });
-            if (editor.document !== document || !valid() || !await this.isWritableDocument(document) ||
-                !await this.verifyReview(review) || !valid()) {
-                return this.actionResult(filePath, 'conflict', conflict);
+            // A WorkspaceEdit alone can mutate a session-readonly background
+            // model. VS Code rejects save() for that model even when clean.
+            // On a clean writable model it is a no-op (no save participants).
+            // Never run this check on a dirty or superseded working document.
+            const visibleEditor = () => vscode.window.visibleTextEditors.find(value => value.document === document);
+            let editor = visibleEditor();
+            if (!editor) {
+                if (!valid() || !await document.save() || !valid() ||
+                    !await this.isWritableDocument(document) || !await this.verifyReview(review) || !valid()) {
+                    return this.actionResult(filePath, 'conflict', conflict);
+                }
+                editor = visibleEditor();
             }
             const edit: ReviewedEdit = { ...draft, next, source: 'webview' };
             this.setUndoKeep(undefined);
@@ -15062,7 +15064,15 @@ export class DiffTracker {
             this.pendingWriteFiles.add(filePath);
             this.activeReviewedEdit = edit;
             try {
-                const applied = await editor.edit(builder => builder.replace(this.getFullDocumentRange(document), next));
+                const range = this.getFullDocumentRange(document);
+                let applied: boolean;
+                if (editor) {
+                    applied = await editor.edit(builder => builder.replace(range, next));
+                } else {
+                    const workspaceEdit = new vscode.WorkspaceEdit();
+                    workspaceEdit.replace(document.uri, range, next);
+                    applied = await vscode.workspace.applyEdit(workspaceEdit);
+                }
                 if (!applied || document.isClosed || document.version !== version + 1 ||
                     document.getText() !== next || !this.matchesReview(review) || !this.isRecording ||
                     this.validateActionTarget(filePath)) {
@@ -15115,11 +15125,24 @@ export class DiffTracker {
     private async saveReviewedEdit(edit: ReviewedEdit, valid: () => boolean = () => true): Promise<ActionResult | undefined> {
         const { review, document: doc, version: beforeVersion, content: beforeText, next: nextText } = edit;
         const { filePath } = review;
-        const disk = await this.readFileSnapshot(doc.uri);
         const unchangedEdit = () => valid() && this.matchesReview(review) && !this.validateRevertTarget(filePath) &&
             !doc.isClosed && doc.version === beforeVersion + 1 && doc.getText() === nextText;
-        const alreadySaved = !doc.isDirty && disk.kind === 'text' && disk.content === nextText;
-        if (!unchangedEdit() || (!alreadySaved && (disk.kind !== 'text' || disk.content !== beforeText || !doc.isDirty))) {
+        // VS Code may surface an unsaved background model on its next dirty-file
+        // check. Verify the exact local bytes without more provider round trips
+        // between the writability check and save(). Re-read the saved file below.
+        let alreadySaved = false;
+        let matchesDisk: boolean;
+        if (edit.source === 'webview') {
+            alreadySaved = !doc.isDirty;
+            matchesDisk = this.diskIdentityStillCurrent(filePath, {
+                kind: 'text', content: alreadySaved ? nextText : beforeText
+            });
+        } else {
+            const disk = await this.readFileSnapshot(doc.uri);
+            alreadySaved = !doc.isDirty;
+            matchesDisk = disk.kind === 'text' && disk.content === (alreadySaved ? nextText : beforeText);
+        }
+        if (!unchangedEdit() || !matchesDisk) {
             return this.actionResult(filePath, 'conflict', 'Disk or document changed during edit. Check the source editor.', true);
         }
         if (!alreadySaved && edit.source === 'block') {

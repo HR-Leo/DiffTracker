@@ -196,6 +196,8 @@
   "Revert this block in the source file and save it": "撤销源文件中的此处更改并保存文件",
   "✓ Keep": "✓ 保留",
   "Accept this change and remove from diff": "保留此更改，并从差异中移除",
+  "↑ Previous": "↑ 上一处",
+  "↓ Next": "↓ 下一处",
   "Go to previous change block": "转到上一个更改块",
   "Go to next change block": "转到下一个更改块",
   "No changes tracked": "没有记录到更改",

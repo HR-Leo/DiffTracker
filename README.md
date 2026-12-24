@@ -93,7 +93,7 @@ Code Diff Tracker uses the VS Code display language. Choose Simplified Chinese (
    - Side-by-Side Diff
    - WebView Diff
    - Native Review Snapshot
-6. In WebView Diff, use **Previous file** and **Next file** to follow the sidebar order. Use **Previous change** and **Next change** on a block to move within the file. Navigation leaves files and review decisions untouched. Use **Undo/Keep** for a block or **Keep All/Reject All** for a file.
+6. In WebView Diff, use **Previous** and **Next** at the top right to follow the sidebar file order. Use **↑ / ↓** beside a block to move within the file. Navigation leaves files and review decisions untouched. Use **Undo/Keep** for a block or **Keep All/Reject All** for a file.
 7. Use **Revert File** / **Revert Text Changes** for eligible text, or **Acknowledge Read-only Change** for eligible opaque changes.
 8. Stop recording when you no longer want to track changes. Existing pending reviews keep the last captured content, including after reload; later edits, deletions and new files are not added. Keep/Revert still verify the actual file and editor, and refuse stale review without overwriting newer edits or refreshing the stopped snapshot. Start explicitly captures a new baseline and resumes recording.
 
@@ -189,9 +189,11 @@ Do not delete individual session JSON files, recovery intents or failure markers
 
 ### Edit current text in Webview
 
-While recording in a trusted local workspace, choose **Edit current** on a saved, writable text change. The draft opens next to the live diff preview, or below it in a narrow panel. The original baseline stays read-only. **Save** applies the draft to the VS Code document and saves that file. **Continue in editor** applies the text and opens the source editor for normal editing, saving and Undo. **Discard draft** leaves the source untouched.
+While recording in a trusted local workspace, double-click text on the current side of a saved, writable change or choose **Edit current**. In Split, edit on the right while the original stays read-only on the left. In Unified, edit the current text at full width. Deleted rows stay read-only. Line numbers and change highlights update as you type. Use **Preview** to see the full diff and **Resume editing** to return to your selection.
 
-Applying a draft uses the source editor. If necessary, VS Code opens it beside the panel to enforce session read-only restrictions. Finish or discard the draft before switching files. If the document, review or session changes, copy the draft before closing or reloading the panel. Drafts are kept only in the open panel. Deleted files, stopped snapshots, unsupported resources and unverified reviews remain read-only.
+Use **Ctrl+Z** to undo typing in the draft. **Save** or **Ctrl+S** (macOS **⌘S**) saves the target file and keeps the Webview open. You can undo the saved edit in the source editor. Choose **Continue in editor** to open the source and continue editing the draft there, or **Discard draft** to return to review.
+
+Finish or discard the draft before switching files. Drafts live only in the open panel. If the document, review or session changes, copy the draft before discarding it or closing the panel. Deleted files, stopped snapshots, unsupported resources and unverified reviews remain read-only.
 
 ### Optional Native Review
 
@@ -337,7 +339,7 @@ When enabling the filter from the settings sidebar, choose whether to keep exist
 
 Use **Stop Recording This File or Folder** from Explorer or a pending file/folder context menu to exclude that exact path. If it has pending reviews, confirmation lists those reviews **before** any settings or review state changes; Cancel leaves the scope and review unchanged. Confirmation removes only the selected path’s active review, baselines and Undo entries, without modifying workspace files or rebuilding the workspace baseline. A path with no pending review needs no discard dialog. Resolve existing pending scope requests or legacy migration in **Manage Monitoring Scope** first, and close unsaved scope drafts. Concurrent scope/review changes require a fresh confirmation; failure restores the quick action’s own request where it is still current, never overwriting newer user settings. Workspace roots, ambiguous folder names and paths that cannot be represented exactly by the restricted exclusion grammar are refused without changing settings.
 
-Enable **Recording → Reveal next change in file** to move after a successful block Keep or Revert in the source editor or Inline Diff. The inline document remains read-only. Its CodeLens actions apply to the reviewed source file. Navigation uses the refreshed line positions and wraps to the first pending block when needed. Webview navigation stays manual.
+In the source editor, the **↑ Previous / ↓ Next** CodeLens links move to adjacent blocks in the same file. Enable **Recording → Reveal next change in file** to move after a successful block Keep or Revert in the source editor or Inline Diff. The inline document remains read-only. Its CodeLens actions apply to the reviewed source file. Navigation uses the refreshed line positions and wraps to the first pending block when needed. Webview block navigation stays manual.
 
 The separate **Auto-open next pending file** option applies when a single-file action clears the last pending review in that file. It uses stable path order and the configured open mode, wrapping to earlier files if necessary. Failed, stale, cancelled, paused and batch actions do not navigate. Switching editors cancels a pending jump.
 

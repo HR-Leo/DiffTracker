@@ -129,12 +129,18 @@ function runInline(html) {
         listeners = {};
         disabled = false;
         textContent = '';
+        value = '';
+        style = { setProperty() {} };
+        parentElement = { querySelector: () => new Element() };
         classList = { values: new Set(), toggle(name, enabled) { if (enabled) this.values.add(name); else this.values.delete(name); }, contains(name) { return this.values.has(name); } };
         set innerHTML(value) { this.html = value; this.children = []; }
         get innerHTML() { return this.html ?? ''; }
         addEventListener(event, handler) { this.listeners[event] = handler; }
+        setAttribute(name, value) { this[name] = value; }
         appendChild(child) { this.children.push(child); }
+        replaceChildren(...children) { this.children = children; }
         querySelectorAll() { return []; }
+        getBoundingClientRect() { return { top: 0, bottom: 0 }; }
         scrollIntoView(options) { this.scrolled = options; }
         setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
         focus() { this.focused = true; }
@@ -146,6 +152,7 @@ function runInline(html) {
     const renderedContents = [];
     const rendererOptions=[];
     const window = {
+        getComputedStyle: () => ({ lineHeight: '20px', paddingTop: '8px' }),
         PierreDiffs: {
             FileDiff: class {
                 constructor(options){this.options=options;rendererOptions.push(options);}
@@ -165,6 +172,7 @@ function runInline(html) {
         addEventListener: (event, handler) => { listeners[event] = handler; }
     };
     const document = {
+        addEventListener: (event, handler) => { listeners[event] = handler; },
         getElementById(id) {
             if (!elements.has(id)) { elements.set(id, new Element()); }
             return elements.get(id);
@@ -173,12 +181,15 @@ function runInline(html) {
     };
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1);
-    vm.runInNewContext(scripts[0][1], {
+    const context = {
         window, document, acquireVsCodeApi: () => ({ postMessage: value => sent.push(value) }),
+        ResizeObserver: class { observe() {} },
         console: { debug() {}, warn() {} }, setTimeout, clearTimeout
-    }, { filename: 'production-webview-inline.js' });
+    };
+    vm.runInNewContext(fs.readFileSync('webview/currentTextEditor.js', 'utf8'), context);
+    vm.runInNewContext(scripts[0][1], context, { filename: 'production-webview-inline.js' });
     return {
-        elements, sent, rendererOptions, renderedContents, rendererCalls: () => rendererCalls,
+        elements, sent, listeners, rendererOptions, renderedContents, rendererCalls: () => rendererCalls,
         receive: message => listeners.message({ data: message }),
         notice: () => elements.get('diff-container').children.map(child => child.textContent).join(''),
         click: id => elements.get(id).listeners.click()
@@ -210,6 +221,7 @@ await test('ISSUE-101 renderer receives real final newlines on open, refresh and
     const calls = ui.rendererCalls();
     ui.elements.get('current-editor').value = 'base';
     ui.click('btn-unified');
+    ui.click('btn-preview-edit');
     assert.equal(ui.rendererCalls(), calls, 'final EOL alone must not add a phantom change');
 });
 
@@ -257,13 +269,81 @@ await test('ISSUE-101 Webview edits only the current side and keeps a conflicted
     for (const message of h.messages.filter(item => item.command !== 'editReady')) { ui.receive(message); }
     assert.match(ui.elements.get('edit-status').textContent, /External change/);
     assert.equal(input.value, '雪\n</textarea><script>bad()</script>\n');
-    assert.equal(ui.elements.get('edit-pane').hidden, false);
+    assert.equal(ui.elements.get('inline-editor').hidden, false);
+    assert.equal(ui.elements.get('diff-container').hidden, true);
     assert.equal(h.commands.length, 0);
     ui.click('btn-discard-edit');
     await panel.handleMessage(ui.sent.at(-1));
-    assert.equal(ui.elements.get('edit-pane').hidden, true);
+    assert.equal(ui.elements.get('inline-editor').hidden, true);
+    assert.equal(ui.elements.get('diff-container').hidden, false);
     assert.equal(ui.elements.get('btn-keep-all').disabled, false);
 });
+
+for (const style of ['split', 'unified']) {
+    await test(`ISSUE-101 ${style} edits a current line in place and preserves selection through preview`, () => {
+        const h = harness({ filePath, originalContent: 'old\nline', currentContent: 'a\r\n雪\r\nnew', reviewKind: 'text' });
+        h.panel.currentStyle = style;
+        h.tracker.getOriginalContent = () => 'old\nline';
+        h.vscode.workspace.isTrusted = true;
+        const ui = runInline(h.panel.getHtmlContent());
+        const container = ui.elements.get('diff-container');
+        const current = ui.elements.get('current-editor');
+        const original = ui.elements.get('original-text');
+        const surface = ui.elements.get('inline-editor');
+        container.getBoundingClientRect = () => ({ top: 10 });
+        // display:none returns a zero scrollTop until the diff is visible again.
+        let scrollTop = 725;
+        Object.defineProperty(container, 'scrollTop', {
+            get: () => container.hidden ? 0 : scrollTop,
+            set: value => { scrollTop = value; }
+        });
+        const doubleClick = (side, lineType) => {
+            const column = { hasAttribute: key => key === 'data-deletions' && side === 'old' };
+            const row = { dataset: { line: '3', lineType }, closest: () => column, getBoundingClientRect: () => ({ top: 55 }) };
+            const content = { hasAttribute: name => name === 'data-column-content', closest: () => row,
+                getRootNode: () => ({ getSelection: () => ({ rangeCount: 0 }) }) };
+            container.listeners.dblclick({ button: 0, composedPath: () => [content, row, column] });
+        };
+        doubleClick('old', 'context');
+        doubleClick('current', 'change-deletion');
+        assert.equal(ui.sent.length, 0, 'neither an old column nor a removed row can start an edit');
+        doubleClick('current', 'context-expanded');
+        const { requestId } = ui.sent.at(-1);
+        ui.receive({ command: 'editReady', requestId, editId: requestId, reviewToken, content: 'a\r\n雪\r\nnew' });
+        assert.equal(current.selectionStart, 4);
+        assert.equal(original.value, 'old\nline');
+        assert.equal(original.parentElement.hidden, style === 'unified');
+        assert.equal(container.hidden, true);
+        assert.equal(surface.hidden, false);
+        current.value = 'a\n雪\nmine\n';
+        current.setSelectionRange(4, 8);
+        ui.click('btn-preview-edit');
+        assert.equal(container.hidden, false);
+        assert.equal(container.scrollTop, 725, 'preview must retain the review viewport');
+        assert.equal(surface.hidden, true);
+        assert.deepEqual(ui.renderedContents.at(-1), ['old\nline', 'a\n雪\nmine\n']);
+        ui.click('btn-preview-edit');
+        assert.equal(surface.hidden, false);
+        assert.equal(current.value.slice(current.selectionStart, current.selectionEnd), 'mine');
+        const localKeys = [];
+        for (const event of [
+            { key: 'z', ctrlKey: true }, { key: 'y', ctrlKey: true }, { key: 'Z', metaKey: true, shiftKey: true },
+            { key: 's', ctrlKey: true }, { key: 'z', ctrlKey: true, isComposing: true }, { key: 'z' }
+        ]) {
+            current.listeners.keydown({ ...event, stopPropagation() { localKeys.push(event.key); } });
+        }
+        assert.deepEqual(localKeys, ['z', 'y', 'Z']);
+        ui.listeners.keydown({ key: 's', ctrlKey: true, isComposing: true });
+        ui.listeners.keydown({ key: 's', ctrlKey: true, shiftKey: true });
+        assert.equal(ui.sent.length, 1);
+        let saveHandled = false;
+        ui.listeners.keydown({ key: 's', ctrlKey: true, defaultPrevented: true, preventDefault() {},
+            stopPropagation() { saveHandled = true; } });
+        assert.equal(saveHandled, true);
+        assert.equal(ui.sent.at(-1).text, current.value);
+        assert.equal(ui.sent.at(-1).save, true);
+    });
+}
 
 await test('ISSUE-101 an external refresh locks the displayed draft and never retargets a later Save', async () => {
     const h = harness({ filePath, fileName: 'empty.m', originalContent: 'base', currentContent: 'a\nb\nchanged', reviewKind: 'text' });
@@ -373,6 +453,13 @@ for (const style of ['split','unified']) {
         const [first,last] = ui.elements.get('diff-container').children;
         const button = (row, name) => row.children.find(child => child.className === name);
         const next = button(first, 'btn-next-change');
+        assert.equal(next.textContent, '↓');
+        assert.equal(next.title, 'Next change');
+        assert.equal(next['aria-label'], next.title);
+        const previous = button(last, 'btn-prev-change');
+        assert.equal(previous.textContent, '↑');
+        assert.equal(previous.title, 'Previous change');
+        assert.equal(previous['aria-label'], previous.title);
         assert.equal(button(first, 'btn-prev-change').disabled, true);
         assert.equal(button(last, 'btn-next-change').disabled, true);
         next.listeners.click({stopPropagation(){}});
@@ -3011,6 +3098,21 @@ for (const scenario of ['keep', 'revert', 'last', 'inline', 'inline-stale', 'bac
         assert.equal(changedTabs, undefined);
     });
 }
+
+await test('ISSUE-103 source CodeLens navigation keeps the adjacent block as the target', () => {
+    const h = harness();
+    h.tracker.getChangeBlocks = () => [6, 37, 71].map(startLine => ({ startLine, blockId: `b${startLine}` }));
+    const provider = new (h.load('codeLensProvider.ts').DiffCodeLensProvider)(h.tracker, {});
+    const source = { uri: { scheme: 'file', fsPath: filePath }, version: 1 };
+    const lenses = provider.provideCodeLenses(source, {});
+    const jumps = lenses.filter(lens => lens.command.command === 'diffTracker.goToBlock');
+    assert.deepEqual(Array.from(jumps, lens =>
+        [lens.range.args[0] + 1, lens.command.title, ...lens.command.arguments]), [
+        [6, '↓ Next', filePath, 'b37'], [37, '↑ Previous', filePath, 'b6'],
+        [37, '↓ Next', filePath, 'b71'], [71, '↑ Previous', filePath, 'b37']
+    ]);
+    provider.dispose();
+});
 
 await test('ISSUE-103 read-only inline lenses use visible rows and refuse a stale projection', () => {
     const h = harness();
