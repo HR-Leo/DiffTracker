@@ -26,7 +26,7 @@ module.exports = async function scopeSettingsCheckpoint() {
         };
         const entry={stage,kind:'owned-setting',key,before:details()};trace.push(entry);
         lifecycle.attachController(this);
-        lifecycle.setExpected(expected);
+        lifecycle.setExpected(expected,before,key);
         lifecycle.add('owned-setting-start',{stage,key,inspect:lifecycle.inspect(),state:lifecycle.snapshot()});
         // Observe the actual API promise, returning it unchanged to production.
         const observedConfig=Object.create(config);
@@ -103,17 +103,21 @@ module.exports = async function scopeSettingsCheckpoint() {
             'the single-folder fixture must exercise unset-to-empty settings');
         stage='stopped-save';
         trace.push({stage,kind:'sources-before',...configurationSources()});
-        const first = await vscode.commands.executeCommand('diffTracker._testSaveAndApplyScope',{
-            mode:'rules',includes:[],excludes:[{scope:'all',pattern:'/.vscode/'},{scope:'all',pattern:'/prior-cache/'},{scope:'all',pattern:'/generated-cache/'}]
-        });
-        trace.push({stage,kind:'sources-after',...configurationSources()});
-        lifecycle.add('first-action-return',{status:first.status,scopeCommitted:first.scopeCommitted});
-        if(first.status!=='applied'){
-            // Observe only the already-issued write after failure; do not retry
-            // or resume Apply. The original assertion below remains failing.
-            await lifecycle.observeAfterFailure();
-            console.error('HOST-LIFECYCLE settings failure:',JSON.stringify(lifecycle.dump()));
-        }
+        lifecycle.observeStoppedSave();
+        let first;
+        try {
+            first = await vscode.commands.executeCommand('diffTracker._testSaveAndApplyScope',{
+                mode:'rules',includes:[],excludes:[{scope:'all',pattern:'/.vscode/'},{scope:'all',pattern:'/prior-cache/'},{scope:'all',pattern:'/generated-cache/'}]
+            });
+            trace.push({stage,kind:'sources-after',...configurationSources()});
+            lifecycle.add('first-action-return',{status:first.status,scopeCommitted:first.scopeCommitted});
+            if(first.status!=='applied'){
+                // Observe only the already-issued write after failure; do not retry
+                // or resume Apply. The original assertion below remains failing.
+                await lifecycle.observeAfterFailure();
+                console.error('HOST-LIFECYCLE settings failure:',JSON.stringify(lifecycle.dump()));
+            }
+        } finally { lifecycle.finishStoppedSave(); }
         assert.equal(first.status,'applied',JSON.stringify({first,trace}));
         assert.equal(first.scopeCommitted,true);
         assert.equal((await state()).isRecording,false,'saving exclusions must not start recording');

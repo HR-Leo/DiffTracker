@@ -193,6 +193,134 @@ export function registerScopeExclusionRecovery(h, fixture, scopeFor) {
         }
     }
 
+    for (const {scenario, interruptions = 0, blocked = false} of [
+        {scenario:'saved request'},
+        {scenario:'new request', blocked:true},
+        {scenario:'late write', interruptions:1},
+        {scenario:'repeated parent notification', interruptions:1},
+        {scenario:'continuous writes', interruptions:2, blocked:true},
+        {scenario:'owner failure', interruptions:1, blocked:true}
+    ]) {
+        test(`Issue #99 directory activity during recording recovery: ${scenario}`, () => fixture(async ({tracker, scope, dir}) => {
+            const parent = path.join(dir, 'project');
+            const child = path.join(parent, 'build');
+            const source = path.join(child, 'main.tex');
+            const unknown = path.join(child, 'offline.txt');
+            fs.mkdirSync(child, {recursive:true});
+            fs.writeFileSync(source, 'baseline');
+            h.setVsCodeExcludes({'files.watcherExclude': {'project/**':true}});
+            assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status, 'applied');
+            tracker.recordUnresolvedBaseline(unknown, 'Before-image unavailable');
+            fs.writeFileSync(unknown, 'preserve this review');
+            const storage = tracker.storageUri;
+            assert.equal(await tracker.flushPendingPersistence(), true);
+            await tracker.dispose();
+
+            tracker = new DiffTracker(storage);
+            setTracker(tracker);
+            tracker.setGitContextPending(true);
+            const requested = scenario === 'new request'
+                ? scopeFor(tracker, scope.mode, [{scope:'all', pattern:'/other/'}]) : scope;
+            const watcher = directory => [...h.nativeDirectoryWatchers].reverse().find(owner =>
+                owner.active && path.resolve(String(owner.directory)) === directory);
+            // Match activation: the controller publishes settings before the tracker
+            // has loaded its effective scope. Git reconciliation happens afterwards.
+            await withController(tracker, requested, async ({controller, writes}) => {
+                let gate = h.pause(source, 'read');
+                const restoration = tracker.restorePersistedState();
+                const waitForRead = () => Promise.race([gate.entered, restoration.then(outcome => {
+                    throw new Error(`Recovery finished before the expected file read: ${outcome}`);
+                })]);
+                let latest = 'edited during startup';
+                try {
+                    await waitForRead();
+                    fs.writeFileSync(source, latest);
+                    watcher(parent).listener('change', 'build');
+                    for (let i = 0; i < interruptions; i++) {
+                        const previous = gate;
+                        gate = h.pause(source, 'read');
+                        previous.release();
+                        await waitForRead();
+                        latest = `edit during verification ${i}`;
+                        fs.writeFileSync(source, latest);
+                        watcher(child).listener('change', 'main.tex');
+                        if (scenario === 'repeated parent notification') {
+                            watcher(parent).listener('change', 'build');
+                        }
+                        if (scenario === 'owner failure') {
+                            watcher(child).error(new Error('watch lost during recovery'));
+                        }
+                    }
+                } finally { gate.release(); }
+                const outcome = await restoration;
+                controller.reconcileRequestedScope();
+                tracker.setGitContextPending(false);
+                assert.deepEqual(writes, []);
+                assert.equal(tracker.getOriginalContent(source), 'baseline');
+                assert.equal(tracker.getReviewToken(unknown), undefined);
+                assert.equal(tracker.getTrackedChange(unknown)?.reviewKind, 'unknown');
+                assert.equal(fs.readFileSync(source, 'utf8'), latest);
+                if (blocked) {
+                    assert.equal(outcome, 'blocked');
+                    assert.equal(tracker.getIsRecording(), false);
+                    assert.ok(tracker.isRecoveryBlocked());
+                    assert.ok(tracker.getSubtreeCoverageGaps().length > 0);
+                    if (scenario === 'new request') {
+                        assert.equal(tracker.getPendingMonitoringScope()?.scopeRevision, requested.scopeRevision);
+                    }
+                    return;
+                }
+                assert.equal(outcome, 'restored', tracker.getPersistenceIssue());
+                assert.equal(tracker.getIsRecording(), true);
+                assert.deepEqual(tracker.getSubtreeCoverageGaps(), []);
+                assert.equal(tracker.getTrackedChange(source)?.currentContent, latest);
+                fs.writeFileSync(source, 'subsequent edit');
+                watcher(child).listener('change', 'main.tex');
+                await h.waitUntil(() => tracker.getTrackedChange(source)?.currentContent === 'subsequent edit');
+                assert.equal(tracker.getOriginalContent(source), 'baseline');
+            });
+        }));
+    }
+
+    for (const conflict of [false, true]) {
+        test(`EXCLUDES #90 stopped Save with an unset-to-empty include (intermediate clear=${conflict})`, () =>
+            fixture(async ({ tracker, scope }) => {
+                tracker.stopRecording();
+                await withController(tracker, scope, async ({ controller, config, hooks, writes, notifyConfiguration }) => {
+                    // Match the single-folder Host: only the prior exclusion is set.
+                    delete config.monitoringScope;
+                    delete config.watchInclude;
+                    hooks.update = async (key, value, publish) => {
+                        if (conflict && key === 'watchInclude') {
+                            delete config.monitoringScope;
+                            delete config.watchExclude;
+                            notifyConfiguration('monitoringScope');
+                            // The next notification and the API response both see
+                            // the proposal. Neither proves who cleared the settings.
+                            config.monitoringScope = 'rules';
+                            config.watchExclude = structuredClone(scope.excludes);
+                        }
+                        await publish();
+                    };
+                    const excludes = [{ scope: 'all', pattern: '/generated-cache/' }, ...scope.excludes];
+                    const outcome = await controller.saveAndApplyScope({ mode: 'rules', includes: [], excludes }, async () => true);
+                    assert.equal(tracker.getIsRecording(), false);
+                    assert.equal(outcome.status, conflict ? 'partial' : 'applied', JSON.stringify(outcome));
+                    assert.equal(outcome.scopeCommitted, !conflict);
+                    assert.deepEqual(writes.map(([key]) => key), conflict
+                        ? ['monitoringScope', 'watchInclude'] : ['monitoringScope', 'watchInclude', 'watchExclude']);
+                    assert.deepEqual(config, { monitoringScope: 'rules', watchInclude: [],
+                        watchExclude: conflict ? scope.excludes : excludes });
+                    assert.deepEqual(controller.getStatus().effective.excludes, conflict ? scope.excludes : excludes);
+                    if (conflict) {
+                        assert.equal(outcome.coverageStatus, 'notRun');
+                        assert.equal(outcome.settingsStatus, 'partial');
+                        assert.match(outcome.reason, /ownership could not be verified/);
+                    }
+                }, { singleFolderAlias: true });
+            }, 'rules', [{ scope: 'all', pattern: '/prior-cache/' }]));
+    }
+
     test('EXCLUDES owned configuration publication completes Save and Apply without another user action', () => fixture(async ({tracker,scope,dir}) => {
         fs.mkdirSync(path.join(dir,'generated-cache'));
         await withController(tracker,scope,async ({controller}) => {

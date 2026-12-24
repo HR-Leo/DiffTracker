@@ -281,6 +281,14 @@ module.exports = async function prepareWholeWorkspaceProof({
                             disk: diskEvidence(fixture.filePath)
                         };
                     });
+                    // The full trace can exceed the collector's line limit.
+                    if (process.env.DIFF_TRACKER_HOST_TRACE_WORKSPACE === '1') {
+                        console.log('HOST-WORKSPACE-S4D', JSON.stringify({
+                            observationCount, readyObservationCount, matchingObservationCount,
+                            rows: rows.filter(row => row.mismatches.length).map(({ cohort, kind, operation, mismatches }) =>
+                                ({ cohort, kind, operation, mismatches }))
+                        }));
+                    }
                     console.error('S4-D observation failure evidence:', JSON.stringify({
                         runtime: { vscode: vscode.version, platform: process.platform, node: process.version },
                         observation: { startedAt: observationStartedAt, lastObservedAt, failedAt: Date.now(),

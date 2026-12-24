@@ -18,6 +18,32 @@ The existing isolated scope-settings fixture failed in its first stopped Save an
 
 The prior exclusions remain present. The refused action preserves the effective scope, workspace files and review. The observed final values do not erase evidence that ownership was uncertain during publication.
 
+## Second stopped Save failure (#90)
+
+In [job 158243765407](https://github.com/lengmh/DiffTracker/actions/runs/51230908664/job/158243765407)
+at `73f28ed`, the main 1.80.2 run passed and the separate publication comparison
+failed. In the failing process `watchInclude` started at 790.3 ms. At 853.9 ms
+all three Workspace values were unset while document version 3 was dirty.
+The expected values reappeared at 899.6 ms, before the API response at 951.6 ms.
+The action returned `partial` at 969.4 ms, with no Apply, third write or rollback.
+These are Extension Host observations, not a capture of the workbench file read.
+
+The controller regression pairs the clean unset-to-empty transition with the
+same transition interrupted by a clear. In both cases the second API call
+returns with identical settings. Only the clean case may write the exclusions
+and commit the scope.
+
+In the opt-in `DIFF_TRACKER_HOST_TRACE_PUBLICATION=1` comparison, the first
+single-folder Save now emits `HOST-SETTINGS-PUBLICATION`. Relative to each
+issued write, it compares **only the three scope keys** in the public
+configuration, open document and disk file. `before`, `expected`, `all-unset`
+and `other` describe values; empty bytes, invalid fixture JSON and read errors
+are separate observations. A missing document is `null`. File notifications
+are sampling opportunities, not proof that the pending call caused them.
+Samples are bounded and sequential, not an atomic snapshot. Neither a match
+nor the absence of a sampled empty file proves write ownership. The original
+run does not enable this probe.
+
 ## What is established
 
 At the failed ce8de6b checkpoint, `updateOwnedScopeSetting` was byte-identical to main/v0.8.13. The later P2 fix adds Status publication after late cleanup; its ownership checks and conflict latch remain unchanged. The preceding `3971ddc` candidate with the same production code passed its complete 1.80 Host job. A fresh local isolated scope-settings scenario passes. These comparisons narrow the issue but do not prove the intermittent publication problem fixed.
@@ -63,5 +89,13 @@ validation. An absent error counter therefore does not prove that the workbench
 read valid content. If failure recurs without a corresponding standard error,
 the remaining evidence gap is the workbench's actual read/parse result; this
 diagnostic does not justify clearing the context guard or claiming a Host fix.
+
+For failures in the traced `prepare` process, `HOST-WORKSPACE-FAILURE` retains
+the error category and up to four allowlisted suite file names and line numbers,
+including callers of shared wait helpers. `HOST-WORKSPACE-S4D` reports the
+observation counts and failed checks by fixture group, type and operation
+separately from the potentially oversized raw trace. The original exception
+still fails the process. A last successful checkpoint alone does not identify
+the next failed assertion or link that failure to #90.
 
 `DIFF_TRACKER_HOST_TRACE_PUBLICATION=1` now enables bounded, test-only API/file/folder diagnostics in a separate minimum-Host comparison. The original uninstrumented acceptance run is retained, followed by one fresh observed run; a successful comparison cannot replace an earlier failure. The probe records timestamps, byte lengths, hashes and synthetic fixture values, never workspace-file contents. It does not change API results, delay notifications, retry writes or skip the native acceptance assertions. The next failed trace is needed to compare the failing write intervals; determining the exact workbench read may require separate upstream instrumentation. Neither eventual restored folders nor passing local controls authorize silently clearing the workspace-change guard.
