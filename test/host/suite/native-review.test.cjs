@@ -154,6 +154,8 @@ module.exports = async function nativeReviewCheckpoint() {
         const firstA = await review(A, CURRENT_A), firstB = await review(B, CURRENT_B);
         await vscode.commands.executeCommand('diffTracker.openDiffDefault', uri(A));
         await until('default Webview tab', () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputWebview);
+        // Drive the real panel's message boundary. The DOM contract is checked
+        // separately, while edits, save, focus and Ctrl+Z run in this Host.
         const { WebviewDiffPanel } = require('../../../out/webviewDiffPanel.js');
         const panel = WebviewDiffPanel.currentPanel;
         const files = () => vscode.workspace.getConfiguration('files', uri(A));
@@ -186,6 +188,71 @@ module.exports = async function nativeReviewCheckpoint() {
         assert.deepEqual((await replaceA(CURRENT_A)).token, firstA.token);
         console.log('PASS HOST-NATIVE block Revert refuses save settings that would trim another block');
 
+        const target = { filePath: uri(A).fsPath, viewGeneration: panel.viewGeneration, reviewToken: firstA.token };
+        await panel.handleMessage({ ...target, command: 'beginEdit', requestId: 'editable-A' });
+        assert.equal(panel.currentEdit?.id, 'editable-A');
+        const working = panel.currentEdit.draft.document;
+        const updated = CURRENT_A.replace('alpha value=NEW', 'alpha value=edited');
+        const originalEdit = panel.diffTracker.applyCurrentTextEdit;
+        let editResult;
+        panel.diffTracker.applyCurrentTextEdit = async function(...args) {
+            editResult = await originalEdit.apply(this, args);
+            return editResult;
+        };
+        try {
+            await panel.handleMessage({ ...target, command: 'applyEdit', editId: 'editable-A',
+                requestId: 'save-A', text: updated, save: true });
+        } finally { delete panel.diffTracker.applyCurrentTextEdit; }
+        assert.equal(editResult?.status, 'success', editResult?.reason);
+        assert.equal(panel.currentEdit?.id, undefined);
+        assert.equal(working.isDirty, false);
+        assert.equal(read(A), updated);
+        assert.equal(await original(A), BASE_A);
+        await review(A, updated);
+        // 1.80 can finish focusing the initializing Webview iframe after
+        // showTextDocument. Close that tab before testing the source editor.
+        assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputWebview);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        await vscode.window.showTextDocument(working, { preview: false });
+        await ui('undo-in-editor');
+        await until('native Undo after Webview Save', () => working.getText() === CURRENT_A && working.isDirty);
+        assert.equal(read(A), updated);
+        await saveRealDocument(A, CURRENT_A);
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        assert.equal(read(B), CURRENT_B);
+        console.log('PASS HOST-NATIVE Webview Save edits only the working document and is undoable with Ctrl+Z');
+        const readonly = 'workbench.action.files.setActiveEditorReadonlyInSession';
+        const resetReadonly = 'workbench.action.files.resetActiveEditorReadonlyInSession';
+        const commands = await vscode.commands.getCommands(true);
+        if (commands.includes(readonly) && commands.includes(resetReadonly)) {
+            await vscode.commands.executeCommand(readonly);
+            try {
+                const version = working.version;
+                await vscode.commands.executeCommand('diffTracker.openDiffDefault', uri(A));
+                await until('session-readonly source behind the Webview', () =>
+                    vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputWebview);
+                const current = WebviewDiffPanel.currentPanel;
+                const selected = { ...target, viewGeneration: current.viewGeneration };
+                await current.handleMessage({ ...selected, command: 'beginEdit', requestId: 'readonly-A' });
+                if (current.currentEdit) {
+                    for (const save of [false, true]) {
+                        await current.handleMessage({ ...selected, command: 'applyEdit', editId: 'readonly-A',
+                            requestId: `readonly-apply-${save}`, text: updated, save });
+                        assert.equal(current.currentEdit?.id, 'readonly-A', 'the rejected draft stays available');
+                        assert.equal(working.getText(), CURRENT_A);
+                        assert.equal(working.version, version);
+                        assert.equal(working.isDirty, false);
+                        assert.equal(read(A), CURRENT_A);
+                    }
+                    await current.handleMessage({ ...selected, command: 'cancelEdit', editId: 'readonly-A' });
+                }
+                assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+                console.log('PASS HOST-NATIVE session-readonly source resists Webview Apply and Save');
+            } finally {
+                await vscode.window.showTextDocument(working, { preview: false });
+                await vscode.commands.executeCommand(resetReadonly);
+            }
+        }
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await config.update('defaultOpenMode', 'nativeReview', vscode.ConfigurationTarget.Workspace);
         let selectedEditor = await open(A);

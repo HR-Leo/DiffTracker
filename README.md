@@ -184,6 +184,12 @@ Do not delete individual session JSON files, recovery intents or failure markers
 
 ## Safety and Recovery Behavior
 
+### Edit current text in Webview
+
+While recording in a trusted local workspace, choose **Edit current** on a saved, writable text change. The draft opens next to the live diff preview, or below it in a narrow panel. The original baseline stays read-only. **Save** applies the draft to the VS Code document and saves that file. **Continue in editor** applies the text and opens the source editor for normal editing, saving and Undo. **Discard draft** leaves the source untouched.
+
+Applying a draft uses the source editor. If necessary, VS Code opens it beside the panel to enforce session read-only restrictions. Finish or discard the draft before switching files. If the document, review or session changes, copy the draft before closing or reloading the panel. Drafts are kept only in the open panel. Deleted files, stopped snapshots, unsupported resources and unverified reviews remain read-only.
+
 ### Optional Native Review
 
 Choose **Native Review** in **Settings → Display → Default open mode**, or set `diffTracker.defaultOpenMode` to `nativeReview` in VS Code settings. Clicking a changed text file then opens a read-only Native Review snapshot. Opaque and unknown resources use the WebView fallback. The default remains `webview`; other review modes remain available.

@@ -2,7 +2,7 @@ import { displayFileName } from './utils/displayPath';
 import { pendingReviewPaths } from './utils/reviewOrder';
 import * as vscode from 'vscode';
 import { webviewLanguage, webviewText, webviewReason, webviewDictionary } from './utils/webviewL10n';
-import { ActionResult, ChangeBlock, DiffTracker, LargeFileReminderToken, OpaqueReviewToken, ReviewToken, TrackChangesEvent } from './diffTracker';
+import { ActionResult, ChangeBlock, CurrentTextEdit, DiffTracker, LargeFileReminderToken, OpaqueReviewToken, ReviewToken, TrackChangesEvent } from './diffTracker';
 
 type WebviewChangeBlockPayload = {
     blockId: string;
@@ -34,6 +34,9 @@ type WebviewInboundMessage = {
     style?: string;
     wrap?: boolean;
     expandAll?: boolean;
+    editId?: string;
+    text?: string;
+    save?: boolean;
 };
 
 /**
@@ -53,6 +56,7 @@ export class WebviewDiffPanel {
     private viewGeneration = 0;
     private seenRequests = new Set<string>();
     private activeRequest: string | undefined;
+    private currentEdit?: { id: string; draft: CurrentTextEdit };
 
     private constructor(
         panel: vscode.WebviewPanel,
@@ -88,6 +92,9 @@ export class WebviewDiffPanel {
 
         // Auto-refresh when diff changes (file edited, saved, etc.)
         this.disposables.push(
+            this.diffTracker.onDidChangeRecordingState(() => {
+                if (this.filePath) { this.sendDataUpdate(); }
+            }),
             this.diffTracker.onDidTrackChanges((event: TrackChangesEvent) => {
                 if (!this.filePath) {
                     return;
@@ -165,6 +172,11 @@ export class WebviewDiffPanel {
     public update(filePath: string): void {
         if (this.disposed) { return; }
         if (filePath !== this.filePath) {
+            if (this.currentEdit) {
+                void this.panel.webview.postMessage({ command: 'editNotice', editId: this.currentEdit.id,
+                    error: webviewText('Finish or discard this draft before switching files.') });
+                return;
+            }
             this.viewGeneration++;
             this.seenRequests.clear();
             this.activeRequest = undefined;
@@ -231,6 +243,7 @@ export class WebviewDiffPanel {
             largeFileReminder,
             largeFileReminderToken: largeFileReminder ? this.diffTracker.getLargeFileReminderToken(this.filePath) : undefined,
             mutationBusy: !!this.activeRequest,
+            editingEnabled: !!vscode.workspace.isTrusted && this.diffTracker.getIsRecording(),
             fileName,
             hasFileChange: !!fileChange,
             isDeleted: fileChange?.isDeleted ?? false,
@@ -256,9 +269,13 @@ export class WebviewDiffPanel {
 
     private async handleMessage(message: WebviewInboundMessage): Promise<void> {
         if (this.disposed) { return; }
+        if (message.command === 'beginEdit' || message.command === 'applyEdit' || message.command === 'cancelEdit') {
+            await this.handleTextEdit(message);
+            return;
+        }
         if (message.command === 'navigateFile') {
             if (message.viewGeneration !== this.viewGeneration || message.filePath !== this.filePath ||
-                this.activeRequest || (message.direction !== 'previous' && message.direction !== 'next')) { return; }
+                this.activeRequest || this.currentEdit || (message.direction !== 'previous' && message.direction !== 'next')) { return; }
             const target = this.fileNavigation()[message.direction];
             if (!target || target !== message.targetPath) {
                 this.sendNavigationUpdate();
@@ -283,7 +300,7 @@ export class WebviewDiffPanel {
             if (message.viewGeneration !== generation || message.filePath !== this.filePath) { return; }
             if (!message.requestId || this.seenRequests.has(message.requestId)) { return; }
             this.seenRequests.add(message.requestId);
-            if (this.activeRequest) {
+            if (this.activeRequest || this.currentEdit) {
                 this.postActionAck(message.requestId, false, 'Another review action is in progress');
                 return;
             }
@@ -334,6 +351,70 @@ export class WebviewDiffPanel {
                     this.currentExpandAll = message.expandAll;
                 }
                 break;
+        }
+    }
+
+    private async handleTextEdit(message: WebviewInboundMessage): Promise<void> {
+        const { requestId, filePath, viewGeneration, editId } = message;
+        const samePanel = () => !this.disposed && filePath === this.filePath && viewGeneration === this.viewGeneration;
+        if (!samePanel() || this.activeRequest) { return; }
+        if (message.command === 'cancelEdit') {
+            if (this.currentEdit && editId === this.currentEdit.id) {
+                this.currentEdit = undefined;
+                this.sendDataUpdate();
+            }
+            return;
+        }
+        if (!requestId || this.seenRequests.has(requestId)) { return; }
+        this.seenRequests.add(requestId);
+        const refuse = (reason: string) => {
+            if (samePanel()) {
+                void this.panel.webview.postMessage({ command: 'editError', requestId, editId,
+                    error: webviewReason(reason) });
+            }
+        };
+        this.activeRequest = requestId;
+        try {
+            if (message.command === 'beginEdit') {
+                const token = message.reviewToken;
+                const draft = !this.currentEdit && token && token.filePath === this.filePath
+                    ? await this.diffTracker.prepareCurrentTextEdit(token) : undefined;
+                if (!samePanel()) { return; }
+                if (!draft) {
+                    refuse('Open a saved, writable text change while recording to edit it here.');
+                    return;
+                }
+                this.currentEdit = { id: requestId, draft };
+                void this.panel.webview.postMessage({ command: 'editReady', requestId, editId: requestId,
+                    content: draft.content, reviewToken: draft.review });
+                return;
+            }
+            const current = this.currentEdit;
+            if (!current || current.id !== editId || typeof message.save !== 'boolean' || typeof message.text !== 'string' ||
+                message.text.length > 5 * 1024 * 1024) {
+                refuse('The draft is unavailable or too large to apply.');
+                return;
+            }
+            const result = await this.diffTracker.applyCurrentTextEdit(current.draft, message.text, message.save,
+                () => samePanel() && this.currentEdit === current);
+            if (!samePanel()) { return; }
+            if (result.status !== 'success') {
+                refuse(result.reason ?? 'Action did not complete');
+                return;
+            }
+            if (!message.save) {
+                await vscode.window.showTextDocument(current.draft.document, { preview: false });
+            }
+            if (!samePanel()) { return; }
+            this.currentEdit = undefined;
+            void this.panel.webview.postMessage({ command: 'editApplied', requestId, editId, saved: message.save });
+        } catch {
+            refuse('The edit could not be completed. Check the source editor and copy your draft.');
+        } finally {
+            if (samePanel()) {
+                this.activeRequest = undefined;
+                this.sendDataUpdate();
+            }
         }
     }
 
@@ -536,8 +617,42 @@ export class WebviewDiffPanel {
             .toolbar .filename { flex: 1; max-width: none; }
             .toolbar .spacer { flex-basis: 100%; height: 0; }
         }
+        #review-body { flex: 1; min-height: 0; display: flex; }
+        #edit-pane:not([hidden]) {
+            display: flex;
+            flex: 0 0 44%;
+            min-width: 0;
+            min-height: 0;
+            flex-direction: column;
+            border-left: 1px solid var(--vscode-editorGroup-border, #444);
+        }
+        #edit-pane label { font-size: 12px; margin-right: auto; }
+        #edit-status:not(:empty) {
+            padding: 6px 12px;
+            color: var(--vscode-editorWarning-foreground, #cca700);
+            background: var(--vscode-textBlockQuote-background, #272727);
+        }
+        #current-editor {
+            flex: 1;
+            width: 100%;
+            min-height: 0;
+            padding: 10px;
+            resize: none;
+            border: 0;
+            background: var(--vscode-editor-background, #1e1e1e);
+            color: var(--vscode-editor-foreground, #d4d4d4);
+            font: var(--vscode-editor-font-size, 13px)/1.55 var(--vscode-editor-font-family, monospace);
+            tab-size: 4;
+        }
+        #current-editor:focus { outline: 1px solid var(--vscode-focusBorder, #007acc); outline-offset: -1px; }
+        @media (max-width: 870px) {
+            #review-body { flex-direction: column; }
+            #edit-pane:not([hidden]) { flex-basis: 50%; border-left: 0; border-top: 1px solid var(--vscode-editorGroup-border, #444); }
+        }
         #diff-container {
             flex: 1;
+            min-width: 0;
+            min-height: 0;
             overflow: auto;
             padding: 0;
             padding-bottom: 28px;
@@ -630,12 +745,25 @@ export class WebviewDiffPanel {
         <button id="btn-unified" class="secondary">${webviewText('Unified')}</button>
         <button id="btn-wrap" class="secondary">${webviewText('Wrap')}</button>
         <button id="btn-expand" class="secondary">${webviewText('Expand')}</button>
+        <button id="btn-edit-current" class="secondary" hidden>${webviewText('Edit current')}</button>
         <button id="btn-keep-all" class="btn-keep-all">${webviewText('Keep All')}</button>
         <button id="btn-reject-all" class="btn-reject-all">${webviewText('Reject All')}</button>
     </div>
     <div id="source-note" role="status" style="padding: 4px 12px;"></div>
-    <div id="diff-container">
-        <div class="loading">${webviewText('Loading diff...')}</div>
+    <div id="edit-status" role="status" aria-live="polite"></div>
+    <div id="review-body">
+        <div id="diff-container">
+            <div class="loading">${webviewText('Loading diff...')}</div>
+        </div>
+        <section id="edit-pane" hidden>
+            <div class="toolbar">
+                <label for="current-editor">${webviewText('Current text draft')}</label>
+                <button id="btn-discard-edit" class="secondary">${webviewText('Discard draft')}</button>
+                <button id="btn-apply-edit" class="secondary">${webviewText('Continue in editor')}</button>
+                <button id="btn-save-edit">${webviewText('Save')}</button>
+            </div>
+            <textarea id="current-editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="edit-status"></textarea>
+        </section>
     </div>
 
     <script src="${diffsBundleUri}"></script>
@@ -661,6 +789,13 @@ export class WebviewDiffPanel {
         const btnExpand = document.getElementById('btn-expand');
         const btnKeepAll = document.getElementById('btn-keep-all');
         const btnRejectAll = document.getElementById('btn-reject-all');
+        const btnEdit = document.getElementById('btn-edit-current');
+        const editPane = document.getElementById('edit-pane');
+        const editStatus = document.getElementById('edit-status');
+        const editor = document.getElementById('current-editor');
+        const btnDiscard = document.getElementById('btn-discard-edit');
+        const btnApply = document.getElementById('btn-apply-edit');
+        const btnSave = document.getElementById('btn-save-edit');
 
         let filePath = ${serializedFilePath};
         let navigation = ${this.serializeForInlineScript(this.fileNavigation(trackedChanges))};
@@ -707,6 +842,10 @@ export class WebviewDiffPanel {
         let pendingGlobalActionRequestId = null;
         let waitingForRefresh = false;
         let serverMutationBusy = false;
+        let editingEnabled = ${!!vscode.workspace.isTrusted && this.diffTracker.getIsRecording()};
+        let editRequest = null;
+        let draft = null;
+        let previewTimer;
         let requestSequence = 0;
         const pendingBlockActions = new Set();
         const pendingRequests = new Map();
@@ -734,7 +873,7 @@ export class WebviewDiffPanel {
         }
 
         function isMutationLocked() {
-            return pendingMutationRequestId !== null || waitingForRefresh || serverMutationBusy;
+            return !!draft || !!editRequest || pendingMutationRequestId !== null || waitingForRefresh || serverMutationBusy;
         }
 
         function setToolbarButtonsDisabled(disabled) {
@@ -762,6 +901,14 @@ export class WebviewDiffPanel {
             const textReady = !locked && !largeFileReminder && reviewKind === 'text' && !!reviewToken && !unavailableReason;
             const opaqueReady = !locked && !largeFileReminder && reviewKind === 'opaque' && !!opaqueReviewToken && !unavailableReason;
             const reminderReady = !locked && largeFileReminder?.pending && !!largeFileReminderToken;
+            btnEdit.hidden = !editingEnabled || !hasFileChange || isDeleted || currentExists === false ||
+                !!largeFileReminder || reviewKind !== 'text' || !reviewToken || !!unavailableReason || !!draft;
+            btnEdit.disabled = !textReady;
+            editPane.hidden = !draft;
+            editor.wrap = currentWrap ? 'soft' : 'off';
+            editor.readOnly = !!editRequest || !!draft?.stale;
+            btnSave.disabled = btnApply.disabled = !draft || editor.readOnly || serverMutationBusy;
+            btnDiscard.disabled = !!editRequest;
             btnKeepAll.hidden = !!largeFileReminder && !largeFileReminder.pending;
             btnRejectAll.hidden = !!largeFileReminder;
             btnKeepAll.textContent = largeFileReminder ? t('Acknowledge Reminder') : reviewKind === 'opaque' ? t('Acknowledge') : t('Keep All');
@@ -773,6 +920,77 @@ export class WebviewDiffPanel {
             btnKeepAll.disabled = !(textReady || opaqueReady || reminderReady);
             btnRejectAll.disabled = !textReady;
         }
+
+        btnEdit.addEventListener('click', () => {
+            if (btnEdit.hidden || btnEdit.disabled || isMutationLocked()) { return; }
+            editRequest = createRequestId('beginEdit');
+            editStatus.textContent = '';
+            updateToolbarMutationState();
+            vscode.postMessage({ command: 'beginEdit', filePath, viewGeneration, reviewToken, requestId: editRequest });
+        });
+
+        function applyDraft(save) {
+            if (!draft || editRequest || btnApply.disabled) { return; }
+            editRequest = createRequestId('applyEdit');
+            updateToolbarMutationState();
+            vscode.postMessage({ command: 'applyEdit', filePath, viewGeneration, editId: draft.id,
+                requestId: editRequest, text: editor.value, save });
+        }
+
+        function closeDraft() {
+            if (previewTimer !== undefined) { clearTimeout(previewTimer); }
+            draft = null;
+            editRequest = null;
+            editor.value = '';
+            editStatus.textContent = '';
+            renderDiff(currentStyle);
+        }
+
+        function openDraft(message) {
+            const viewport = container.getBoundingClientRect?.();
+            const visible = changeBlocks.find(block => {
+                const rect = currentRender.controls.get(block.blockId)?.getBoundingClientRect?.();
+                return rect && viewport && rect.bottom >= viewport.top && rect.top <= viewport.bottom;
+            });
+            const line = (visible || changeBlocks[0])?.startLine || 1;
+            draft = { id: message.editId, reviewToken: message.reviewToken, stale: false };
+            const contents = message.content.replace(/\\r\\n?/g, '\\n');
+            editor.value = contents;
+            renderDiff(currentStyle);
+            let offset = 0;
+            for (let i = 1; i < line; i++) {
+                const newline = contents.indexOf('\\n', offset);
+                if (newline < 0) { offset = contents.length; break; }
+                offset = newline + 1;
+            }
+            editor.setSelectionRange?.(offset, offset);
+            editor.focus();
+            const lineHeight = parseFloat(window.getComputedStyle?.(editor)?.lineHeight) || 20;
+            editor.scrollTop = Math.max(0, (line - 1) * lineHeight - editor.clientHeight / 3);
+            editor.scrollLeft = 0;
+        }
+
+        btnSave.addEventListener('click', () => applyDraft(true));
+        btnApply.addEventListener('click', () => applyDraft(false));
+        btnDiscard.addEventListener('click', () => {
+            if (!draft || editRequest) { return; }
+            vscode.postMessage({ command: 'cancelEdit', filePath, viewGeneration, editId: draft.id });
+            closeDraft();
+            btnEdit.focus();
+        });
+        editor.addEventListener('keydown', event => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !event.isComposing) {
+                event.preventDefault();
+                applyDraft(true);
+            }
+        });
+        editor.addEventListener('input', () => {
+            if (!draft || editor.readOnly) { return; }
+            clearTimeout(previewTimer);
+            previewTimer = setTimeout(() => {
+                if (draft && !draft.stale) { renderDiff(currentStyle); }
+            }, 180);
+        });
 
         function formatBytes(value) {
             if (!Number.isFinite(value)) return '';
@@ -1219,7 +1437,7 @@ export class WebviewDiffPanel {
             }
 
             // File existence is reviewable even when there are no text hunks.
-            if (hasFileChange && oldFile.contents === newFile.contents && changeBlocks.length === 0) {
+            if (!draft && hasFileChange && oldFile.contents === newFile.contents && changeBlocks.length === 0) {
                 const notice = document.createElement('div');
                 notice.className = 'no-changes';
                 notice.textContent = isDeleted ? t('Empty file deleted — Keep or Revert this file.') : t('Empty file created — Keep or Revert this file.');
@@ -1228,9 +1446,14 @@ export class WebviewDiffPanel {
                 return;
             }
 
-            // Check for no changes: both content identical AND no change blocks
-            const hasContentDiff = oldFile.contents !== newFile.contents;
-            const hasBlocks = changeBlocks.length > 0;
+            // Keep the final newline for the renderer, but don't turn a final
+            // delimiter alone into a new review block. A blank line is content.
+            const preview = draft && !draft.stale ? { ...newFile, contents: editor.value } : newFile;
+            const finalEolOnly = oldFile.contents.length > 0 && preview.contents.length > 0 &&
+                oldFile.contents.endsWith('\\n') !== preview.contents.endsWith('\\n') &&
+                oldFile.contents.replace(/\\n$/, '') === preview.contents.replace(/\\n$/, '');
+            const hasContentDiff = oldFile.contents !== preview.contents && !finalEolOnly;
+            const hasBlocks = !draft && changeBlocks.length > 0;
             
             if (!hasContentDiff && !hasBlocks) {
                 container.innerHTML = '<div class="no-changes"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>${webviewText('No changes detected')}</span></div>';
@@ -1238,10 +1461,10 @@ export class WebviewDiffPanel {
                 return;
             }
 
-            fileDiffMeta = parseDiffFromFile(oldFile, newFile);
+            fileDiffMeta = parseDiffFromFile(oldFile, preview);
             
             // Use diffTracker blocks for annotations
-            const blockAnnotations = getBlockAnnotations(fileDiffMeta);
+            const blockAnnotations = draft ? [] : getBlockAnnotations(fileDiffMeta);
             for (const { metadata } of blockAnnotations) {
                 reviewed.positions.set(metadata.blockId, reviewed.order.length);
                 reviewed.order.push(metadata.blockId);
@@ -1312,7 +1535,20 @@ export class WebviewDiffPanel {
         // Handle messages from extension
         window.addEventListener('message', event => {
             const message = event.data;
-            if (message.command === 'setTheme' && fileDiffInstance) {
+            if (message.command === 'editNotice' && draft && message.editId === draft.id) {
+                editStatus.textContent = message.error;
+            } else if (message.command === 'editReady' || message.command === 'editError' || message.command === 'editApplied') {
+                if (!editRequest || editRequest !== message.requestId) { return; }
+                editRequest = null;
+                if (message.command === 'editReady') {
+                    openDraft(message);
+                } else if (message.command === 'editError') {
+                    editStatus.textContent = message.error;
+                    updateToolbarMutationState();
+                } else {
+                    closeDraft();
+                }
+            } else if (message.command === 'setTheme' && fileDiffInstance) {
                 fileDiffInstance.setThemeType(message.themeType);
             } else if (message.command === 'updateNavigation') {
                 if (message.filePath !== filePath || message.viewGeneration !== viewGeneration) { return; }
@@ -1365,10 +1601,23 @@ export class WebviewDiffPanel {
             } else if (message.command === 'updateData') {
                 if (typeof message.viewGeneration !== 'number' || message.viewGeneration < viewGeneration) { return; }
                 const switchedView = message.viewGeneration !== viewGeneration;
+                if (switchedView) {
+                    draft = null;
+                    editRequest = null;
+                    editor.value = '';
+                    editStatus.textContent = '';
+                }
                 viewGeneration = message.viewGeneration;
                 navigation = message.navigation || {};
                 if (switchedView) { container.scrollTop = 0; container.scrollLeft = 0; }
                 reviewToken = message.reviewToken;
+                editingEnabled = message.editingEnabled === true;
+                if (draft && (!editingEnabled || !reviewToken ||
+                    ['filePath', 'epoch', 'baselineRevision', 'currentRevision', 'keepGitContextSignature']
+                        .some(key => reviewToken[key] !== draft.reviewToken[key]))) {
+                    draft.stale = true;
+                    editStatus.textContent = t('This review changed. Copy your draft before discarding it.');
+                }
                 opaqueReviewToken = message.opaqueReviewToken;
                 largeFileReminder = message.largeFileReminder;
                 largeFileReminderToken = message.largeFileReminderToken;
@@ -1429,15 +1678,7 @@ export class WebviewDiffPanel {
     }
 
     private toLogicalDiffContent(content: string): string {
-        const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-        if (normalized.length === 0) {
-            return '';
-        }
-
-        const hasFinalEol = normalized.endsWith('\n');
-        const split = normalized.split('\n');
-        const lines = hasFinalEol ? split.slice(0, -1) : split;
-        return lines.join('\n');
+        return content.replace(/\r\n?/g, '\n');
     }
 
     private escapeHtml(str: string): string {
@@ -1500,6 +1741,7 @@ export class WebviewDiffPanel {
     public dispose(): void {
         if (this.disposed) { return; }
         this.disposed = true;
+        this.currentEdit = undefined;
         this.viewGeneration++;
         this.seenRequests.clear();
         if (WebviewDiffPanel.currentPanel === this) { WebviewDiffPanel.currentPanel = undefined; }

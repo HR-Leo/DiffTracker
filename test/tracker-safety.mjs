@@ -153,7 +153,7 @@ function document(p) {
     fault(p, 'open');
     const text = fs.readFileSync(p, 'utf8');
     doc = {
-        uri: Uri.file(p), text, isDirty: false, version: 1,
+        uri: Uri.file(p), text, isDirty: false, version: 1, eol: text.includes('\r\n') ? 2 : 1,
         getText() { return this.text; },
         get lineCount() { return this.text.split('\n').length; },
         lineAt(i) {
@@ -180,9 +180,29 @@ const vscode = {
         }
     },
     FileType: { File:1, Directory:2, SymbolicLink:64 },
+    FilePermission: { Readonly: 1 },
+    EndOfLine: { LF: 1, CRLF: 2 },
     FileSystemError: { FileNotFound:()=>error('FileNotFound'), NoPermissions:()=>error('NoPermissions') },
-    window: { showWarningMessage:async()=>undefined, showErrorMessage:async()=>undefined },
+    ViewColumn: { Beside: -2 },
+    window: {
+        showWarningMessage:async()=>undefined, showErrorMessage:async()=>undefined,
+        visibleTextEditors: [],
+        async showTextDocument(doc) {
+            await boundary(doc.uri.fsPath, 'show');
+            return {
+                document: doc,
+                async edit(change) {
+                    const edit = new WorkspaceEdit();
+                    change({ replace: (range, text) => edit.replace(doc.uri, range, text) });
+                    // A session-readonly editor can acknowledge an edit without changing its model.
+                    if (fault(doc.uri.fsPath, 'sessionReadonly')) { return true; }
+                    return vscode.workspace.applyEdit(edit);
+                }
+            };
+        }
+    },
     workspace: {
+        isTrusted: true,
         textDocuments: docs,
         workspaceFolders:[{ uri:Uri.file(root), name:'test' }],
         getWorkspaceFolder:uri => {
@@ -220,7 +240,8 @@ const vscode = {
             return true;
         },
         fs: {
-            async stat(uri) { await boundary(uri.fsPath,'stat'); fault(uri.fsPath,'stat'); const stat=fs.statSync(uri.fsPath); return {type:stat.isDirectory()?2:1,size:fault(uri.fsPath,'size')??stat.size,mtime:fault(uri.fsPath,'mtime')??stat.mtimeMs}; },
+            isWritableFileSystem: scheme => scheme === 'file',
+            async stat(uri) { await boundary(uri.fsPath,'stat'); fault(uri.fsPath,'stat'); const stat=fs.statSync(uri.fsPath); return {type:stat.isDirectory()?2:1,permissions:fault(uri.fsPath,'permissions'),size:fault(uri.fsPath,'size')??stat.size,mtime:fault(uri.fsPath,'mtime')??stat.mtimeMs}; },
             async readFile(uri) { fault(uri.fsPath,'read'); const bytes=new Uint8Array(fs.readFileSync(uri.fsPath)); await boundary(uri.fsPath,'read'); return bytes; },
             async writeFile(uri, bytes) { counters.write++; fault(uri.fsPath,'write'); await boundary(uri.fsPath,'write'); fs.writeFileSync(uri.fsPath,bytes); },
             async createDirectory(uri) { fs.mkdirSync(uri.fsPath,{recursive:true}); },
@@ -1217,41 +1238,163 @@ for (const scenario of ['dirty','new bytes','epoch','persistence','batch']) {
         faults.clear();
     });
 }
-for (const observation of ['unchanged', 'own save', 'external bytes', 'later editor']) {
-    test(`ISSUE-100 block verifies a dirty watcher notification with ${observation}`, async () => {
+for (const save of [false, true]) {
+    test(`ISSUE-101 current-side edit uses the real text model with save=${save}`, async () => {
+        const p = file(), sibling = file();
+        seed(p, 'base\r\n', 'changed\r\n'); await scan(p);
+        seed(sibling, 'before', 'other');
+        const dirty = document(sibling);
+        dirty.text = 'unrelated input'; dirty.isDirty = true;
+        const token = tracker.getReviewToken(p);
+        const draft = await tracker.prepareCurrentTextEdit(token);
+        assert.equal(draft.document, document(p));
+        assert.equal(draft.content, 'changed\r\n');
+        const before = { ...counters };
+        const result = await tracker.applyCurrentTextEdit(draft, '雪\nsecond\n', save);
+        assert.equal(result.status, 'success', result.reason);
+        assert.equal(result.bufferChanged, true);
+        assert.equal(counters.apply, before.apply + 1);
+        assert.equal(counters.save, before.save + Number(save));
+        assert.equal(counters.write, before.write);
+        assert.equal(document(p).getText(), '雪\r\nsecond\r\n');
+        assert.equal(document(p).isDirty, !save);
+        assert.equal(disk(p), save ? document(p).getText() : 'changed\r\n');
+        assert.equal(tracker.getOriginalContent(p), 'base\r\n');
+        assert.equal(pending(p).currentContent, document(p).getText());
+        assert.equal(disk(sibling), 'other');
+        assert.equal(dirty.getText(), 'unrelated input');
+        assert.equal((await tracker.applyCurrentTextEdit(draft, 'stale retry', true)).status, 'conflict');
+        assert.equal(counters.apply, before.apply + 1);
+    });
+}
+for (const save of [false, true]) {
+    test(`ISSUE-101 session-readonly editor refuses a draft without changing the buffer or disk (save=${save})`, async () => {
+        const p = file();
+        seed(p, 'base\n', 'changed\n'); await scan(p);
+        const token = tracker.getReviewToken(p), doc = document(p), version = doc.version;
+        const draft = await tracker.prepareCurrentTextEdit(token);
+        faults.set(p, { sessionReadonly: true });
+        const before = { ...counters };
+        const result = await tracker.applyCurrentTextEdit(draft, 'must not be written', save);
+        assert.equal(result.status, 'conflict');
+        assert.equal(doc.getText(), 'changed\n');
+        assert.equal(doc.version, version);
+        assert.equal(doc.isDirty, false);
+        assert.equal(disk(p), 'changed\n');
+        assert.equal(counters.save, before.save);
+        assert.deepEqual(tracker.getReviewToken(p), token);
+    });
+}
+test('ISSUE-101 a new edit while the source editor opens must not be replaced or saved', async () => {
+    const p = file();
+    seed(p, 'base\n', 'changed\n'); await scan(p);
+    const doc = document(p), token = tracker.getReviewToken(p);
+    const draft = await tracker.prepareCurrentTextEdit(token);
+    const gate = pause(p, 'show');
+    const before = { ...counters };
+    const operation = tracker.applyCurrentTextEdit(draft, 'obsolete', true);
+    try {
+        await Promise.race([gate.entered, operation.then(() => { throw new Error('Source editor was bypassed'); })]);
+        doc.text = 'typing during open'; doc.version++; doc.isDirty = true;
+    } finally { gate.release(); }
+    assert.equal((await operation).status, 'conflict');
+    assert.equal(doc.getText(), 'typing during open');
+    assert.equal(disk(p), 'changed\n');
+    assert.equal(counters.apply, before.apply);
+    assert.equal(counters.save, before.save);
+});
+for (const event of ['stop', 'dirty', 'version', 'closed', 'baseline', 'disk', 'missing', 'read-only',
+    'untrusted', 'navigation', 'binary', 'BOM', 'oversize', 'save failure', 'save participant', 'late typing']) {
+    test(`ISSUE-101 current-side edit refuses ${event} and preserves newer work`, async () => {
         const p = file();
         seed(p, 'base\n', 'changed\n'); await scan(p);
         const token = tracker.getReviewToken(p), doc = document(p);
+        const draft = await tracker.prepareCurrentTextEdit(token);
+        assert.ok(draft);
         const apply = vscode.workspace.applyEdit;
-        const save = doc.save.bind(doc);
-        const calls = counters.save;
+        let input = 'proposed';
+        if (event === 'stop') { tracker.stopRecording(); }
+        if (event === 'dirty') { doc.text = 'my unsaved edit'; doc.isDirty = true; }
+        if (event === 'version') { doc.version += 2; }
+        if (event === 'closed') { doc.isClosed = true; }
+        if (event === 'baseline') { tracker.fileSnapshots.set(p, 'another baseline'); }
+        if (event === 'disk') { fs.writeFileSync(p, 'newer disk'); }
+        if (event === 'missing') { fs.unlinkSync(p); }
+        if (event === 'read-only') { faults.set(p, { permissions: vscode.FilePermission.Readonly }); }
+        if (event === 'untrusted') { vscode.workspace.isTrusted = false; }
+        if (event === 'binary') { input = '\0not text'; }
+        if (event === 'BOM') { input = '\ufeffunsupported'; }
+        if (event === 'oversize') { input = '汉'.repeat(2 * 1024 * 1024); }
+        if (event === 'save failure') { faults.set(p, { save: false }); }
+        if (event === 'save participant') {
+            const save = doc.save.bind(doc);
+            doc.save = () => { doc.text = 'formatted'; doc.version++; return save(); };
+        }
+        if (event === 'late typing') {
+            vscode.workspace.applyEdit = async edit => {
+                const applied = await apply(edit);
+                doc.text = 'typed during edit'; doc.version++;
+                return applied;
+            };
+        }
+        const before = { ...counters };
         try {
-            if (observation === 'own save') {
-                doc.save = async () => {
-                    fs.writeFileSync(p, doc.getText());
-                    await tracker.onExternalFileChanged(doc.uri);
-                    return save();
-                };
-            } else {
-                vscode.workspace.applyEdit = async edit => {
-                    const result = await apply(edit);
-                    if (observation === 'external bytes') { fs.writeFileSync(p, 'external version\n'); }
-                    if (observation === 'later editor') { doc.version += 2; }
-                    await tracker.onExternalFileChanged(doc.uri);
-                    // A second writer returning to the original bytes must
-                    // not cancel a conflict that was actually observed.
-                    if (observation === 'external bytes') { fs.writeFileSync(p, 'changed\n'); }
-                    return result;
-                };
+            const result = await tracker.applyCurrentTextEdit(draft, input, true, () => event !== 'navigation');
+            assert.notEqual(result.status, 'success');
+            const edited = ['save failure', 'save participant', 'late typing'].includes(event);
+            assert.equal(counters.apply, before.apply + Number(edited));
+            assert.equal(counters.save, before.save + Number(['save failure', 'save participant'].includes(event)));
+            if (edited) { assert.equal(result.bufferChanged, true); }
+            if (event === 'missing') { assert.equal(fs.existsSync(p), false); }
+            else { assert.equal(disk(p), event === 'disk' ? 'newer disk' : event === 'save participant' ? 'formatted' : 'changed\n'); }
+            if (event === 'dirty') { assert.equal(doc.getText(), 'my unsaved edit'); }
+            if (event === 'late typing') { assert.equal(doc.getText(), 'typed during edit'); }
+            assert.equal(tracker.getOriginalContent(p), event === 'baseline' ? 'another baseline' : 'base\n');
+            if (['missing', 'disk', 'read-only', 'untrusted', 'stop', 'dirty', 'closed', 'baseline'].includes(event)) {
+                assert.equal(await tracker.prepareCurrentTextEdit(token), undefined);
             }
-            const result = await tracker.revertBlock(p, tracker.getChangeBlocks(p)[0].blockId, token);
-            const expected = ['own save', 'unchanged'].includes(observation);
-            assert.equal(result.status === 'success', expected, result.reason);
-            assert.equal(counters.save, calls + Number(expected));
-            assert.equal(disk(p), expected ? 'base\n' : 'changed\n');
-            assert.equal(doc.isDirty, !expected);
-        } finally { vscode.workspace.applyEdit = apply; }
+        } finally { vscode.workspace.applyEdit = apply; vscode.workspace.isTrusted = true; }
     });
+}
+for (const source of ['block', 'webview']) {
+    for (const observation of ['unchanged', 'own save', 'external bytes', 'later editor']) {
+        test(`ISSUE-100 ISSUE-101 ${source} verifies a dirty watcher notification with ${observation}`, async () => {
+            const p = file();
+            seed(p, 'base\n', 'changed\n'); await scan(p);
+            const token = tracker.getReviewToken(p), doc = document(p);
+            const draft = source === 'webview' ? await tracker.prepareCurrentTextEdit(token) : undefined;
+            const apply = vscode.workspace.applyEdit;
+            const save = doc.save.bind(doc);
+            const calls = counters.save;
+            try {
+                if (observation === 'own save') {
+                    doc.save = async () => {
+                        fs.writeFileSync(p, doc.getText());
+                        await tracker.onExternalFileChanged(doc.uri);
+                        return save();
+                    };
+                } else {
+                    vscode.workspace.applyEdit = async edit => {
+                        const result = await apply(edit);
+                        if (observation === 'external bytes') { fs.writeFileSync(p, 'external version\n'); }
+                        if (observation === 'later editor') { doc.version += 2; }
+                        await tracker.onExternalFileChanged(doc.uri);
+                        // A second writer returning to the original bytes must
+                        // not cancel a conflict that was actually observed.
+                        if (observation === 'external bytes') { fs.writeFileSync(p, 'changed\n'); }
+                        return result;
+                    };
+                }
+                const result = draft ? await tracker.applyCurrentTextEdit(draft, 'draft\n', true)
+                    : await tracker.revertBlock(p, tracker.getChangeBlocks(p)[0].blockId, token);
+                const expected = ['own save', 'unchanged'].includes(observation);
+                assert.equal(result.status === 'success', expected, result.reason);
+                assert.equal(counters.save, calls + Number(expected));
+                assert.equal(disk(p), expected ? (draft ? 'draft\n' : 'base\n') : 'changed\n');
+                assert.equal(doc.isDirty, !expected);
+            } finally { vscode.workspace.applyEdit = apply; }
+        });
+    }
 }
 test('DT-09 persisted recovery history survives reload and restores the reviewed file',async()=>{
     const p=file(); seed(p,'baseline','changed'); await scan(p);

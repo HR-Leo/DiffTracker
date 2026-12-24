@@ -1,6 +1,7 @@
 import { localizeReason } from './l10n';
 import * as vscode from 'vscode';
 import { displayFileName } from './utils/displayPath';
+import { TextEditorPolicy } from './utils/textEditorPolicy';
 import * as Diff from 'diff';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -526,14 +527,15 @@ interface KeptReview {
     acceptedMode: number | undefined;
 }
 
-interface CurrentTextEdit {
+/** The extension retains this object. The Webview receives only the draft text. */
+export interface CurrentTextEdit {
     readonly review: ReviewToken;
     readonly document: vscode.TextDocument;
     readonly version: number;
     readonly content: string;
 }
 
-type ReviewedEdit = CurrentTextEdit & { next: string; source: 'block' };
+type ReviewedEdit = CurrentTextEdit & { next: string; source: 'block' | 'webview' };
 
 export interface OpaqueReviewToken {
     filePath: string;
@@ -1056,6 +1058,7 @@ export class DiffTracker {
     // Fixed-size conservative membership: no content or per-file persistent records.
     // False positives require explicit baseline reset; false absence is never inferred.
     private suppressedResourceBloom = Buffer.alloc(2048);
+    private readonly textEditors = new TextEditorPolicy(pattern => this.expandSimpleBraceGlob(pattern));
 
     private opaqueBaselineFiles = new Map<string, OpaqueBaselineState>();
     private largeFileReminders = new Map<string, LargeFileReminderState>();
@@ -1248,6 +1251,8 @@ export class DiffTracker {
 
         this.disposables.push(
             vscode.workspace.onDidChangeConfiguration(e => {
+                if (e.affectsConfiguration('files.readonlyInclude') ||
+                    e.affectsConfiguration('files.readonlyExclude')) { this.textEditors.invalidate(); }
                 if (e.affectsConfiguration('diffTracker.enableSourceTracking')) {
                     // Presentation only: retain reviews, baselines, Undo and
                     // the sessions used by archive-restore concurrency guards.
@@ -11365,15 +11370,14 @@ export class DiffTracker {
             return false;
         }
 
+        // A textual header does not make a binary payload safe to edit.
+        if (content.includes(0)) { return true; }
         const sampleSize = Math.min(content.length, 8192);
         let nonPrintableCount = 0;
 
         for (let i = 0; i < sampleSize; i++) {
             const byte = content[i];
 
-            if (byte === 0x00) {
-                return true;
-            }
 
             const isAsciiControl = byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d;
             const isDel = byte === 0x7f;
@@ -14930,6 +14934,107 @@ export class DiffTracker {
         filePath = this.canonicalTrackingPath(filePath);
         return this.queueRecoveryAction(() =>
             this.queueFileAction(filePath, token, review => this.revertBlockReviewed(filePath, blockRef, review)));
+    }
+
+    private canEditCurrentText(review: ReviewToken): boolean {
+        const { filePath } = review;
+        return this.isRecording && vscode.workspace.isTrusted && this.matchesReview(review) &&
+            this.trackedChanges.get(filePath)?.isDeleted === false && !this.validateActionTarget(filePath) &&
+            !this.isPathIgnored(vscode.Uri.file(filePath)) && !this.pendingWriteFiles.has(filePath) &&
+            vscode.workspace.fs.isWritableFileSystem('file') === true;
+    }
+
+    private async isWritableDocument(document: vscode.TextDocument): Promise<boolean> {
+        const uri = document.uri;
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (uri.scheme !== 'file' || !folder || document.isClosed) { return false; }
+        try {
+            const stat = await vscode.workspace.fs.stat(uri);
+            if (stat.type !== vscode.FileType.File || (stat.permissions ?? 0) & vscode.FilePermission.Readonly) { return false; }
+            if (this.textEditors.isReadOnly(uri)) { return false; }
+            fs.accessSync(uri.fsPath, fs.constants.W_OK);
+            return (fs.statSync(uri.fsPath).mode & 0o222) !== 0;
+        } catch { return false; }
+    }
+
+    public async prepareCurrentTextEdit(review: ReviewToken): Promise<CurrentTextEdit | undefined> {
+        if (!this.canEditCurrentText(review) || !await this.verifyReview(review)) { return undefined; }
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(review.filePath));
+        const version = document.version;
+        if (!await this.isWritableDocument(document) || !await this.verifyReview(review) ||
+            !this.canEditCurrentText(review) || document.isClosed || document.isDirty || version !== document.version ||
+            this.canonicalTrackingPath(document.uri.fsPath) !== review.filePath) { return undefined; }
+        const content = document.getText();
+        if (this.revision(content, true) !== review.currentRevision) { return undefined; }
+        return { review: { ...review }, document, version, content };
+    }
+
+    public applyCurrentTextEdit(draft: CurrentTextEdit, text: string, save: boolean,
+        stillOpen: () => boolean = () => true): Promise<ActionResult> {
+        const { review, document, version, content } = draft;
+        const { filePath } = review;
+        return this.queueRecoveryAction(async () => {
+            const conflict = 'The reviewed document changed or is read-only. Copy your draft before reloading.';
+            const valid = () => stillOpen() && this.canEditCurrentText(review) &&
+                !document.isClosed && !document.isDirty && document.version === version &&
+                this.canonicalTrackingPath(document.uri.fsPath) === filePath && document.getText() === content;
+            if (!valid() || !await this.isWritableDocument(document) || !await this.verifyReview(review) || !valid()) {
+                return this.actionResult(filePath, 'conflict', conflict);
+            }
+            const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+            const next = text.replace(/\r\n?|\n/g, eol);
+            const bytes = Buffer.from(next, 'utf8');
+            if (bytes.length > Math.min(this.maxFullContentBytes, 5 * 1024 * 1024) ||
+                next.startsWith('\ufeff') || bytes.toString('utf8') !== next || this.isLikelyBinaryContent(bytes)) {
+                return this.actionResult(filePath, 'failed', 'Only supported UTF-8 text up to 5 MiB can be applied');
+            }
+            if (next === content) { return this.actionResult(filePath, 'success'); }
+            // WorkspaceEdit can mutate a background model even when the user
+            // made it read-only for this session. Let its text editor enforce
+            // that restriction and verify the model, including on a true result.
+            const editor = vscode.window.visibleTextEditors.find(value => value.document === document) ??
+                await vscode.window.showTextDocument(document, {
+                    viewColumn: vscode.ViewColumn.Beside, preserveFocus: true, preview: false
+                });
+            if (editor.document !== document || !valid() || !await this.isWritableDocument(document) ||
+                !await this.verifyReview(review) || !valid()) {
+                return this.actionResult(filePath, 'conflict', conflict);
+            }
+            const edit: ReviewedEdit = { ...draft, next, source: 'webview' };
+            this.setUndoKeep(undefined);
+            this.activeWriteFiles.add(filePath);
+            this.pendingWriteFiles.add(filePath);
+            this.activeReviewedEdit = edit;
+            try {
+                const applied = await editor.edit(builder => builder.replace(this.getFullDocumentRange(document), next));
+                if (!applied || document.isClosed || document.version !== version + 1 ||
+                    document.getText() !== next || !this.matchesReview(review) || !this.isRecording ||
+                    this.validateActionTarget(filePath)) {
+                    return this.actionResult(filePath, applied ? 'conflict' : 'failed', conflict, document.getText() !== content);
+                }
+                if (save) {
+                    if (!await this.isWritableDocument(document)) {
+                        return this.actionResult(filePath, 'conflict', conflict, true);
+                    }
+                    const failure = await this.saveReviewedEdit(edit,
+                        () => stillOpen() && this.isRecording && vscode.workspace.isTrusted);
+                    if (failure) { return failure; }
+                }
+                return this.actionResult(filePath, 'success', undefined, true);
+            } catch {
+                return this.actionResult(filePath, 'failed', 'The edit could not be completed. Check the source editor and copy your draft.',
+                    document.getText() !== content);
+            } finally {
+                if (this.isCurrentEpoch(review.epoch)) {
+                    this.activeReviewedEdit = undefined;
+                    this.activeWriteFiles.delete(filePath);
+                    this.pendingWriteFiles.delete(filePath);
+                    if (this.isRecording && !document.isClosed && !this.validateActionTarget(filePath)) {
+                        this.processDocumentChange(document);
+                    }
+                }
+            }
+        });
     }
 
     private blockSaveConflict(doc: vscode.TextDocument, next: string): string | undefined {

@@ -188,6 +188,9 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
     assert.ok(diffHtml.includes(zh?'全部撤销':'Reject All'));
     assert.ok(diffHtml.includes(zh?'上一份':'Previous file'));
     assert.ok(diffHtml.includes(zh?'下一份':'Next file'));
+    assert.ok(diffHtml.includes(zh?'编辑当前文本':'Edit current'));
+    assert.ok(diffHtml.includes(zh?'在编辑器中继续':'Continue in editor'));
+    assert.ok(diffHtml.includes(zh?'放弃草稿':'Discard draft'));
     assert.equal(helper.webviewText('Previous change'),zh?'上一处':'Previous change');
     assert.equal(helper.webviewText('Next change'),zh?'下一处':'Next change');
     assert.equal(diffHtml.includes(dangerous),false,'do not interpolate unescaped file contents');

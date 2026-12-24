@@ -136,12 +136,14 @@ function runInline(html) {
         appendChild(child) { this.children.push(child); }
         querySelectorAll() { return []; }
         scrollIntoView(options) { this.scrolled = options; }
+        setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
         focus() { this.focused = true; }
     }
     const elements = new Map();
     const listeners = {};
     const sent = [];
     let rendererCalls = 0;
+    const renderedContents = [];
     const rendererOptions=[];
     const window = {
         PierreDiffs: {
@@ -156,6 +158,7 @@ function runInline(html) {
                 cleanUp(){}
             },
             parseDiffFromFile: (before, after) => {
+                renderedContents.push([before.contents, after.contents]);
                 return { hunks: [], oldLines: before.contents.split('\n'), newLines: after.contents.split('\n') };
             }
         },
@@ -172,10 +175,10 @@ function runInline(html) {
     assert.equal(scripts.length, 1);
     vm.runInNewContext(scripts[0][1], {
         window, document, acquireVsCodeApi: () => ({ postMessage: value => sent.push(value) }),
-        console: { debug() {}, warn() {} }
+        console: { debug() {}, warn() {} }, setTimeout, clearTimeout
     }, { filename: 'production-webview-inline.js' });
     return {
-        elements, sent, rendererOptions,rendererCalls: () => rendererCalls,
+        elements, sent, rendererOptions, renderedContents, rendererCalls: () => rendererCalls,
         receive: message => listeners.message({ data: message }),
         notice: () => elements.get('diff-container').children.map(child => child.textContent).join(''),
         click: id => elements.get(id).listeners.click()
@@ -187,6 +190,128 @@ async function test(name, fn) {
     await fn();
     count++;
     console.log(`PASS ${name}`);
+}
+
+await test('ISSUE-101 renderer receives real final newlines on open, refresh and draft preview', () => {
+    const change = { filePath, fileName: 'empty.m', originalContent: 'base\r\n', currentContent: 'edited\n', reviewKind: 'text' };
+    const h = harness(change);
+    h.tracker.getOriginalContent = () => change.originalContent;
+    h.vscode.workspace.isTrusted = true;
+    const ui = runInline(h.panel.getHtmlContent());
+    assert.deepEqual(ui.renderedContents.at(-1), ['base\n', 'edited\n']);
+    change.currentContent = 'no newline';
+    h.panel.sendDataUpdate();
+    ui.receive(h.messages.at(-1));
+    assert.deepEqual(ui.renderedContents.at(-1), ['base\n', 'no newline']);
+    ui.click('btn-edit-current');
+    const requestId = ui.sent.at(-1).requestId;
+    ui.receive({ command: 'editReady', requestId, editId: requestId, reviewToken, content: 'draft\r\n\r\n' });
+    assert.deepEqual(ui.renderedContents.at(-1), ['base\n', 'draft\n\n']);
+    const calls = ui.rendererCalls();
+    ui.elements.get('current-editor').value = 'base';
+    ui.click('btn-unified');
+    assert.equal(ui.rendererCalls(), calls, 'final EOL alone must not add a phantom change');
+});
+
+await test('ISSUE-101 Webview edits only the current side and keeps a conflicted draft for copying', async () => {
+    const h = harness({ filePath, fileName: 'empty.m', originalContent: 'base', currentContent: 'changed\r\n', reviewKind: 'text' });
+    const { tracker, panel } = h;
+    const captured = { review: reviewToken, version: 3, document: {}, content: 'changed\r\n' };
+    h.vscode.workspace.isTrusted = true;
+    tracker.prepareCurrentTextEdit = async token => {
+        assert.equal(token.filePath, filePath);
+        return captured;
+    };
+    const applied = [];
+    tracker.applyCurrentTextEdit = async (draft, text, save, current) => {
+        assert.equal(draft, captured);
+        assert.ok(current());
+        applied.push({ text, save });
+        return { status: 'conflict', reason: 'External change' };
+    };
+    const ui = runInline(panel.getHtmlContent());
+    const edit = ui.elements.get('btn-edit-current');
+    assert.equal(edit.hidden, false);
+    ui.click('btn-edit-current');
+    const begin = ui.sent.at(-1);
+    assert.equal(begin.command, 'beginEdit');
+    await panel.handleMessage(begin);
+    ui.receive(h.messages.find(message => message.command === 'editReady'));
+    const input = ui.elements.get('current-editor');
+    assert.equal(input.value, 'changed\n');
+    assert.ok(input.focused);
+    assert.equal(ui.elements.get('btn-keep-all').disabled, true);
+    assert.equal(ui.elements.get('btn-reject-all').disabled, true);
+    input.value = '雪\n</textarea><script>bad()</script>\n';
+    input.listeners.input();
+    ui.click('btn-save-edit');
+    const send = ui.sent.at(-1);
+    assert.equal(send.command, 'applyEdit');
+    assert.equal(send.text, input.value);
+    assert.equal(send.save, true);
+    await panel.handleMessage({ ...send, editId: 'wrong', requestId: 'stale' });
+    assert.equal(applied.length, 0);
+    await panel.handleMessage(send);
+    await panel.handleMessage(send);
+    assert.deepEqual(applied, [{ text: input.value, save: true }]);
+    for (const message of h.messages.filter(item => item.command !== 'editReady')) { ui.receive(message); }
+    assert.match(ui.elements.get('edit-status').textContent, /External change/);
+    assert.equal(input.value, '雪\n</textarea><script>bad()</script>\n');
+    assert.equal(ui.elements.get('edit-pane').hidden, false);
+    assert.equal(h.commands.length, 0);
+    ui.click('btn-discard-edit');
+    await panel.handleMessage(ui.sent.at(-1));
+    assert.equal(ui.elements.get('edit-pane').hidden, true);
+    assert.equal(ui.elements.get('btn-keep-all').disabled, false);
+});
+
+await test('ISSUE-101 an external refresh locks the displayed draft and never retargets a later Save', async () => {
+    const h = harness({ filePath, fileName: 'empty.m', originalContent: 'base', currentContent: 'a\nb\nchanged', reviewKind: 'text' });
+    h.vscode.workspace.isTrusted = true;
+    h.tracker.prepareCurrentTextEdit = async () => ({ review: reviewToken, content: 'a\nb\nchanged' });
+    h.tracker.getChangeBlocks = () => [{ blockId: 'third', blockIndex: 0, startLine: 3, endLine: 3,
+        type: 'modified', changes: [{ lineNumber: 3, originalLineNumber: 3 }] }];
+    const panel = h.open(), ui = runInline(h.state.createdPanels[0].webview.html);
+    ui.click('btn-edit-current');
+    await panel.handleMessage(ui.sent.at(-1));
+    for (const message of h.messages) { ui.receive(message); }
+    const input = ui.elements.get('current-editor');
+    assert.equal(input.selectionStart, 4);
+    input.value = 'local draft';
+    h.tracker.getReviewToken = () => ({ ...reviewToken, currentRevision: 'external revision' });
+    h.state.changes[0].currentContent = 'external revision';
+    panel.update(filePath);
+    ui.receive(h.messages.at(-1));
+    assert.equal(input.value, 'local draft');
+    assert.equal(input.readOnly, true);
+    assert.equal(ui.elements.get('btn-save-edit').disabled, true);
+    ui.click('btn-save-edit');
+    panel.update('/workspace/other.m');
+    assert.equal(panel.filePath, filePath);
+    assert.equal(ui.sent.length, 1);
+    assert.equal(h.commands.length, 0);
+    ui.click('btn-discard-edit');
+    await panel.handleMessage(ui.sent.at(-1));
+    panel.update('/workspace/other.m');
+    assert.equal(panel.filePath, '/workspace/other.m');
+    panel.dispose();
+});
+
+for (const kind of ['unknown', 'opaque', 'deleted', 'stopped', 'untrusted', 'large']) {
+    await test(`ISSUE-101 no current-side editor for ${kind}`, async () => {
+        const h = harness({ filePath, originalContent: 'base', currentContent: 'changed',
+            reviewKind: ['unknown', 'opaque'].includes(kind) ? kind : 'text',
+            isDeleted: kind === 'deleted', largeFileReminder: kind === 'large' ? { pending: true } : undefined });
+        h.tracker.getIsRecording = () => kind !== 'stopped';
+        h.vscode.workspace.isTrusted = kind !== 'untrusted';
+        const ui = runInline(h.panel.getHtmlContent());
+        assert.equal(ui.elements.get('btn-edit-current').hidden, true);
+        ui.click('btn-edit-current');
+        assert.equal(ui.sent.length, 0);
+        await h.panel.handleMessage({ command: 'applyEdit', filePath, viewGeneration: 0, editId: 'unissued',
+            text: 'cannot write', requestId: 'forged', save: true, reviewToken });
+        assert.equal(h.commands.length, 0);
+    });
 }
 
 await test('Webview previous and next use sidebar order, reject stale neighbors and only switch the panel', async () => {
