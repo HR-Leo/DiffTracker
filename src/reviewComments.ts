@@ -4,7 +4,8 @@ import * as vscode from 'vscode';
 import { localizeReason, t, tr } from './l10n';
 import type { DiffTracker } from './diffTracker';
 import {
-    captureAnchor, documentDigest, locateAnchor, ReviewComment, ReviewCommentStore, sourcePath, Status, statuses, validBody
+    captureAnchor, documentDigest, locateAnchor, ReviewComment, ReviewCommentStore, sameConversation,
+    sourcePath, Status, statuses, validBody
 } from './reviewCommentStore';
 
 const labels: Record<Status, string> = {
@@ -55,6 +56,12 @@ type Draft = {
     anchor: ReviewComment['anchor'];
     saving?: boolean;
 };
+type InlineEdit = {
+    thread: vscode.CommentThread;
+    record: ReviewComment;
+    index: number;
+    saving?: boolean;
+};
 
 export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Disposable {
     private readonly change = new vscode.EventEmitter<void>();
@@ -65,8 +72,8 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
     });
     private readonly threads = new Map<string, vscode.CommentThread>();
     private readonly drafts = new Map<vscode.Comment, Draft>();
-    private readonly editRevisions = new WeakMap<vscode.Comment, number>();
-    private readonly rendered = new Map<string, number>();
+    private readonly inlineEdits = new WeakMap<vscode.Comment, InlineEdit>();
+    private readonly rendered = new Map<string, ReviewComment>();
     private readonly detached = new Set<string>();
     private readonly subscriptions: vscode.Disposable[] = [this.controller, this.view, this.change];
     private readonly store: ReviewCommentStore;
@@ -102,20 +109,20 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         command('edit', async (target: CommentItem | vscode.Comment) => {
             if (target instanceof CommentItem) {
                 const record = this.current(target);
-                await this.open(record);
+                await this.open(record, true);
                 const thread = this.threads.get(record.id);
                 if (!thread || this.detached.has(record.id)) { return; }
                 this.current(target);
                 target = thread.comments[0];
             }
-            const { thread, record } = this.message(target);
+            const { thread, record, index } = this.message(target);
             if (target.mode === vscode.CommentMode.Editing) { return; }
             // VS Code submits the first editing comment on Ctrl+Enter, even
             // when a different message or the reply field has focus.
             if (this.isEditing(thread)) {
                 throw new Error('Save or cancel the current edit in this discussion first.');
             }
-            this.editRevisions.set(target, record.revision);
+            this.inlineEdits.set(target, { thread, record, index });
             thread.canReply = false;
             target.mode = vscode.CommentMode.Editing;
             thread.comments = [...thread.comments];
@@ -209,7 +216,7 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         const id = target instanceof CommentItem ? target.record.id :
             [...this.threads].find(([, thread]) => thread === target)?.[0];
         const record = this.records.find(r => r.id === id);
-        if (!record || (target instanceof CommentItem && target.record.revision !== record.revision)) {
+        if (!record || (target instanceof CommentItem && !sameConversation(record, target.record))) {
             throw new Error('This comment changed. Refresh Comments and try again.');
         }
         return record;
@@ -227,19 +234,24 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
     }
 
     private isEditing(thread: vscode.CommentThread) {
-        return thread.comments.some(comment => this.editRevisions.has(comment));
+        return thread.comments.some(comment => this.inlineEdits.has(comment));
     }
 
     private async finishEdit(comment: vscode.Comment, save: boolean) {
-        const { thread, record, index } = this.message(comment);
-        const revision = this.editRevisions.get(comment);
-        if (revision === undefined) { throw new Error('This comment changed. Refresh Comments and try again.'); }
+        const edit = this.inlineEdits.get(comment);
+        if (!edit) { throw new Error('This comment changed. Refresh Comments and try again.'); }
+        if (edit.saving) { return; }
+        const { thread, record, index } = edit;
+        edit.saving = true;
         // VS Code writes the editor text into comment.body even for Cancel.
         const text = typeof comment.body === 'string' ? comment.body : comment.body.value;
         comment.body = record.messages[index].body;
         try {
             if (save) {
-                if (record.revision !== revision) {
+                // Keep the original snapshot through refreshes and retries. The store
+                // compares that same snapshot again under the writer lock.
+                if (!vscode.workspace.isTrusted || this.threads.get(record.id) !== thread ||
+                    thread.comments[index] !== comment || !sameConversation(this.current(thread), record)) {
                     throw new Error('The discussion changed. Copy your draft, cancel editing and reopen the latest comment.');
                 }
                 await this.store.edit(record, index, text);
@@ -249,12 +261,13 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
             // text so a validation error or a conflict cannot lose the draft.
             if (thread.comments[index] === comment) {
                 const retry = { ...comment, body: text };
-                this.editRevisions.set(retry, revision);
+                this.inlineEdits.set(retry, edit);
                 thread.comments = thread.comments.map(c => c === comment ? retry : c);
             }
             throw error;
         } finally {
-            this.editRevisions.delete(comment);
+            edit.saving = false;
+            this.inlineEdits.delete(comment);
         }
         comment.mode = vscode.CommentMode.Preview;
         this.rendered.delete(record.id);
@@ -315,7 +328,8 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
                 if (!this.records.some(r => r.id === id)) { this.detached.delete(id); }
             }
             for (const [id, thread] of this.threads) {
-                if (!this.records.some(r => r.id === id && sourcePath(r, roots()) === thread.uri.fsPath)) {
+                if (!this.isEditing(thread) &&
+                    !this.records.some(r => r.id === id && sourcePath(r, roots()) === thread.uri.fsPath)) {
                     this.removeThread(id);
                 }
             }
@@ -372,23 +386,29 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
             const wasDetached = this.detached.delete(record.id);
             const range = new vscode.Range(doc.positionAt(offset), doc.positionAt(offset + record.anchor.originalText.length));
             let thread = this.threads.get(record.id);
+            if (thread && thread.uri.fsPath !== doc.uri.fsPath) { continue; }
             if (!thread) {
                 thread = this.controller.createCommentThread(doc.uri, range, []);
                 this.threads.set(record.id, thread);
             }
             if (!thread.range.isEqual(range)) { thread.range = range; }
             // Preserve native reply drafts while the editor or another thread changes.
-            if (this.rendered.get(record.id) === record.revision && !wasDetached) { continue; }
-            this.rendered.set(record.id, record.revision);
+            if (sameConversation(this.rendered.get(record.id), record) && !wasDetached) { continue; }
+            this.rendered.set(record.id, record);
             thread.label = `${record.id} · ${labels[record.status]}`;
             const resolved = record.status === 'resolved';
             thread.state = resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
             thread.contextValue = resolved ? 'diffTrackerResolved' : 'diffTrackerActive';
             thread.canReply = !resolved && !this.isEditing(thread);
             const previous = thread.comments;
+            // A reply can be removed or change authors while its editor holds
+            // unsaved text. Keep the editor until the user cancels the conflict.
+            if (previous.some((c, i) => this.inlineEdits.has(c) && record.messages[i]?.author !== 'user')) {
+                continue;
+            }
             thread.comments = record.messages.map((m, index) => {
                 const editing = previous[index];
-                if (m.author === 'user' && editing && this.editRevisions.has(editing)) { return editing; }
+                if (editing && this.inlineEdits.has(editing)) { return editing; }
                 return {
                     author: { name: authorName(m.author) }, body: m.body, mode: vscode.CommentMode.Preview,
                     contextValue: m.author === 'user' ? 'diffTrackerUser' : undefined
@@ -525,11 +545,12 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         });
     }
 
-    private async open(record: ReviewComment) {
+    private async open(record: ReviewComment, forEdit = false) {
         const { file, exists } = await this.checkedPath(record);
         if (!exists) {
             this.detach(record);
             this.updateView();
+            if (forEdit) { throw new Error('Restore the source file and reattach the comment before editing.'); }
             await this.showConversation(record, true);
             return;
         }
@@ -537,6 +558,7 @@ export class ReviewComments implements vscode.TreeDataProvider<Item>, vscode.Dis
         this.renderDocument(editor.document);
         const thread = this.threads.get(record.id);
         if (!thread || this.detached.has(record.id)) {
+            if (forEdit) { throw new Error('Select a new range and choose Reattach to Selection in Comments.'); }
             await this.showConversation(record);
             return;
         }

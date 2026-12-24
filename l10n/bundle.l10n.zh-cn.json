@@ -22,6 +22,7 @@
   "You can only edit your own comments.": "只能编辑自己的批注和回复。",
   "Save or cancel the current edit in this discussion first.": "请先保存或取消此讨论中正在编辑的消息。",
   "The discussion changed. Copy your draft, cancel editing and reopen the latest comment.": "讨论已有更新。请先复制草稿，取消编辑后再打开最新批注。",
+  "Restore the source file and reattach the comment before editing.": "请先恢复源文件并重新关联批注，再进行编辑。",
   "{0} · Original selection no longer identifiable": "{0} · 无法定位原选区",
   "Select a new range and choose Reattach to Selection in Comments.": "选中新的文本范围，然后在「批注」中选择「重新关联到选区」。",
   "Filter comments by status": "按状态筛选批注",

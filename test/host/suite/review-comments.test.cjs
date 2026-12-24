@@ -4,19 +4,16 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { ReviewComments } = require('../../../out/reviewComments.js');
 const { WebviewDiffPanel } = require('../../../out/webviewDiffPanel.js');
+const { symlinkSkipReason } = require('../../symlink-probe.cjs');
 
 async function checkMissingDescendant(view, record, workspace, outside, type) {
     const redirect = path.join(workspace, 'redirect');
     const kind = type === 'junction' ? 'junction' : 'directory symlink';
-    try {
-        await fs.symlink(outside, redirect, type);
-    } catch (error) {
-        if (process.platform !== 'win32' || type !== 'dir' || !['EPERM', 'EACCES'].includes(error.code)) {
-            throw error;
-        }
-        console.log(`SKIP real host ${kind} creation denied: ${error.code}`);
-        return;
+    if (process.platform === 'win32' && type === 'dir') {
+        const skip = symlinkSkipReason(outside, path.join(path.dirname(workspace), 'comment-link-probe'), type);
+        if (skip) { console.log(`SKIP real host ${kind}: ${skip}`); return; }
     }
+    await fs.symlink(outside, redirect, type);
     try {
         await assert.rejects(view.checkedPath({ ...record, file: 'redirect/missing.tex' }), /outside the workspace/);
     } finally {
@@ -107,6 +104,39 @@ exports.run = async () => {
     assert.equal(item().record.revision, first.revision);
     await command('cancelEdit', thread.comments[0]);
     assert.equal(thread.comments[0].body, '补充实际例子');
+    const recordPath = path.join(view.store.directory, `${first.id}.json`);
+    const publishReplacement = async value => {
+        // Publish a complete external record. The real watcher must never
+        // observe a truncate/write gap as an unrelated thread deletion.
+        const staging = `${recordPath}.fixture`;
+        await fs.writeFile(staging, JSON.stringify(value), { flag: 'wx' });
+        await fs.rename(staging, recordPath);
+    };
+    await command('edit', thread.comments[0]);
+    const stale = thread.comments[0];
+    const replacement = { ...first, messages: [{ author: 'user', body: '同版本外部更新' }] };
+    await publishReplacement(replacement);
+    await command('refresh');
+    assert.deepEqual(item().record, replacement);
+    assert.equal(thread.comments[0], stale, 'refresh must keep the live editor');
+    stale.body = '仍在编辑的草稿';
+    let conflict;
+    view.report = error => { conflict = error; };
+    try { await command('saveEdit', stale); } finally { delete view.report; }
+    assert.match(conflict?.message ?? '', /changed/, 'same-revision replacement must conflict');
+    assert.deepEqual(JSON.parse(await fs.readFile(recordPath, 'utf8')), replacement);
+    assert.equal(thread.comments[0].mode, vscode.CommentMode.Editing);
+    assert.equal(thread.comments[0].body, '仍在编辑的草稿');
+    conflict = undefined;
+    view.report = error => { conflict = error; };
+    try { await command('saveEdit', thread.comments[0]); } finally { delete view.report; }
+    assert.match(conflict?.message ?? '', /changed/, 'retry cannot adopt the replaced record');
+    assert.deepEqual(JSON.parse(await fs.readFile(recordPath, 'utf8')), replacement);
+    await command('cancelEdit', thread.comments[0]);
+    assert.equal(thread.comments[0].body, '同版本外部更新');
+    await publishReplacement(first);
+    await command('refresh');
+    assert.equal(thread.comments[0].body, '补充实际例子', 'same-revision refresh must update previews');
     await command('edit', thread.comments[0]);
     const editing = thread.comments[0];
     await fs.writeFile(path.join(view.store.directory, first.replyFile),
@@ -114,6 +144,15 @@ exports.run = async () => {
     const deadline = Date.now() + 10000;
     while (thread.comments.length === 1 && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (thread.comments[1]?.body !== '已补充例子') {
+        const files = await fs.readdir(view.store.directory);
+        console.error('HOST-COMMENTS reply observation', JSON.stringify({
+            sameThread: view.threads.get(first.id) === thread, watching: !!view.watcher,
+            records: view.records.length, messages: view.records[0]?.messages.length,
+            displayed: thread.comments.length, errors: view.errors.length,
+            replyExists: files.includes(first.replyFile), editing: thread.comments[0] === editing
+        }));
     }
     assert.equal(thread.comments[1]?.body, '已补充例子');
     assert.equal(thread.comments[1].contextValue, undefined);
@@ -188,6 +227,10 @@ exports.run = async () => {
     assert.equal(item().record.anchor.originalText, '需要修改');
     assert.equal(view.threads.has(first.id), false);
     assert.equal(item().description, zh ? '重新打开 · 需要重新定位' : 'Reopened · Needs location');
+    let editUnavailable;
+    view.report = error => { editUnavailable = error; };
+    try { await command('edit', item()); } finally { delete view.report; }
+    assert.match(editUnavailable?.message ?? '', /Reattach to Selection/);
     const reattachEditor = await vscode.window.showTextDocument(editor.document, { preserveFocus: false });
     const reattachSelection = new vscode.Selection(1, 0, 1, 2);
     reattachEditor.selection = reattachSelection;
@@ -279,6 +322,10 @@ exports.run = async () => {
     assert.equal(shown.record.anchor.originalText, 'An actual');
     assert.equal(shown.record.messages[0].body, 'Keep this conversation');
     assert.ok(view.detached.has(removed.id));
+    editUnavailable = undefined;
+    view.report = error => { editUnavailable = error; };
+    try { await command('edit', item()); } finally { delete view.report; }
+    assert.match(editUnavailable?.message ?? '', /Restore the source file/);
     await command('showDiff', item());
     const panel = WebviewDiffPanel.currentPanel;
     assert.ok(panel, 'Review File Changes opens real Webview for deleted file');

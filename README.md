@@ -117,6 +117,8 @@ Hover over your own comment or reply and click the pencil to edit it inline. To 
 
 If the selected passage disappears while you edit a comment, the editor stays open with a **Needs location** label. You can still save or cancel the edit. Reattach the thread before starting another edit.
 
+If the conversation changes while you are editing, your draft stays open. Copy it, cancel the edit, then reopen the updated message to reconcile the changes. Retrying the same draft keeps the original version check. All extension hosts share a write lock. External tools must use the reply file because directly replacing the thread JSON bypasses that lock.
+
 The extension looks for the selected text and uses surrounding text to distinguish repeated passages. If the passage was rewritten or cannot be identified, open the comment to read the original and replies, select the new passage in the same file, then right-click the comment and choose **Reattach to Selection**. File renames and mapping comments to individual diff blocks are not supported.
 
 When the source file was deleted, you can still open its saved conversation. **Review File Changes** opens the deletion when the tracker has retained a reviewable before-image. Reattachment requires an existing source file.
