@@ -3,11 +3,13 @@ import * as vscode from 'vscode';
 import type { FileDiff } from '../diffTracker';
 import { workspaceDisplayParts } from './displayPath';
 
-export interface ReviewDirectory {
+type ReviewEntry = Pick<FileDiff, 'filePath' | 'fileName'>;
+
+export interface ReviewDirectory<T extends ReviewEntry = FileDiff> {
     exclusionPath?: string;
     name: string;
-    childrenDirs: Map<string, ReviewDirectory>;
-    files: FileDiff[];
+    childrenDirs: Map<string, ReviewDirectory<T>>;
+    files: T[];
 }
 
 export function reviewDisplayParts(filePath: string): string[] {
@@ -18,8 +20,8 @@ export function reviewDisplayParts(filePath: string): string[] {
 
 // Build the sidebar and the manual navigation queue from the same display
 // hierarchy. Folder labels can coincide across separate workspace roots.
-export function reviewTree(changes: readonly FileDiff[]): ReviewDirectory {
-    const root: ReviewDirectory = { name: '', childrenDirs: new Map(), files: [] };
+export function reviewTree<T extends ReviewEntry>(changes: readonly T[]): ReviewDirectory<T> {
+    const root: ReviewDirectory<T> = { name: '', childrenDirs: new Map(), files: [] };
     for (const change of changes) {
         const parts = reviewDisplayParts(change.filePath);
         let parent = root;
@@ -37,7 +39,7 @@ export function reviewTree(changes: readonly FileDiff[]): ReviewDirectory {
         }
         parent.files.push(change);
     }
-    function sort(node: ReviewDirectory) {
+    function sort(node: ReviewDirectory<T>) {
         node.childrenDirs = new Map([...node.childrenDirs].sort(([a], [b]) => a.localeCompare(b)));
         node.files.sort((a, b) => a.fileName.localeCompare(b.fileName) || a.filePath.localeCompare(b.filePath));
         for (const child of node.childrenDirs.values()) { sort(child); }
@@ -46,10 +48,10 @@ export function reviewTree(changes: readonly FileDiff[]): ReviewDirectory {
     return root;
 }
 
-export function pendingReviewPaths(changes: readonly FileDiff[]): string[] {
+export function pendingReviewPaths(changes: readonly ReviewEntry[]): string[] {
     if (changes.length < 2) { return changes.map(change => change.filePath); }
     const paths: string[] = [];
-    function visit(node: ReviewDirectory) {
+    function visit(node: ReviewDirectory<ReviewEntry>) {
         for (const child of node.childrenDirs.values()) { visit(child); }
         for (const file of node.files) { paths.push(file.filePath); }
     }

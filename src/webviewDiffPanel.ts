@@ -48,6 +48,7 @@ export class WebviewDiffPanel {
     private readonly extensionUri: vscode.Uri;
     private disposables: vscode.Disposable[] = [];
     private filePath: string = '';
+    private navigationAnchor?: { filePath: string; fileName: string };
     private currentStyle: 'split' | 'unified' = 'split';
     private currentWrap: boolean = false;
     private currentExpandAll: boolean = false;
@@ -178,6 +179,7 @@ export class WebviewDiffPanel {
                 return;
             }
             this.viewGeneration++;
+            this.navigationAnchor = undefined;
             this.seenRequests.clear();
             this.activeRequest = undefined;
         }
@@ -195,7 +197,14 @@ export class WebviewDiffPanel {
     }
 
     private fileNavigation(changes = this.diffTracker.getTrackedChanges()) {
-        const paths = pendingReviewPaths(changes);
+        const current = changes.find(change => change.filePath === this.filePath);
+        if (current) {
+            this.navigationAnchor = { filePath: current.filePath, fileName: current.fileName };
+        }
+        // A completed file still has a position in sidebar order. Retain only
+        // its sort keys and resolve both neighbors against the live queue.
+        const paths = pendingReviewPaths(!current && this.navigationAnchor
+            ? [...changes, this.navigationAnchor] : changes);
         const index = paths.indexOf(this.filePath);
         return {
             previous: index > 0 ? paths[index - 1] : undefined,
@@ -951,7 +960,7 @@ export class WebviewDiffPanel {
         }
 
         function updateNavigation() {
-            const locked = isMutationLocked() || !hasFileChange;
+            const locked = isMutationLocked();
             btnPrevFile.disabled = locked || !navigation.previous;
             btnNextFile.disabled = locked || !navigation.next;
             btnPrevFile.title = navigation.previous || t('Previous');
@@ -960,7 +969,7 @@ export class WebviewDiffPanel {
 
         function navigateFile(direction) {
             const targetPath = navigation[direction];
-            if (!targetPath || isMutationLocked() || !hasFileChange) { return; }
+            if (!targetPath || isMutationLocked()) { return; }
             vscode.postMessage({ command: 'navigateFile', direction, targetPath, filePath, viewGeneration });
         }
 

@@ -440,6 +440,64 @@ await test('Webview previous and next use sidebar order, reject stale neighbors 
     assert.equal(h.state.updates.length, 0);
 });
 
+for (const action of ['keepAll', 'keepBlock']) {
+    await test(`Webview ${action} leaves manual file navigation available after the last change`, async () => {
+        const h = harness();
+        h.vscode.workspace.getWorkspaceFolder = () => ({ uri: { fsPath: '/workspace' }, name: 'project' });
+        const make = filePath => ({ filePath, fileName: path.basename(filePath),
+            originalContent: 'old', currentContent: 'new', reviewKind: 'text' });
+        // Folders come before files in the sidebar, even if the last folder disappears.
+        const before = make('/workspace/b/previous.txt');
+        const current = make('/workspace/z/current.txt');
+        const after = make('/workspace/a.txt');
+        h.state.changes = [after, current, before];
+        h.tracker.getReviewToken = target => h.state.changes.some(c => c.filePath === target)
+            ? { ...reviewToken, filePath: target } : undefined;
+        h.tracker.getChangeBlocks = () => [{ blockId: 'last', blockIndex: 0, type: 'modified',
+            startLine: 1, endLine: 1, changes: [{ lineNumber: 1, originalLineNumber: 1 }] }];
+        const panel = h.open(current.filePath);
+        const ui = runInline(h.state.createdPanels[0].webview.html);
+        const previous = ui.elements.get('btn-prev-file'), next = ui.elements.get('btn-next-file');
+        if (action === 'keepAll') { ui.click('btn-keep-all'); }
+        else {
+            const block = ui.elements.get('diff-container').children[0];
+            block.children.find(button => button.className === 'btn-keep').listeners.click({ stopPropagation() {} });
+        }
+        assert.equal(ui.sent[0].command, action);
+        const pending = panel.handleMessage(ui.sent[0]);
+        h.state.changes = [after, before];
+        h.state.trackListeners[0]({ changedFiles: [], removedFiles: [current.filePath] });
+        ui.receive(h.messages.shift());
+        assert.ok(previous.disabled && next.disabled, 'wait for the active review to finish');
+        await pending;
+        for (const message of h.messages) { ui.receive(message); }
+        assert.equal(panel.filePath, current.filePath, 'finishing does not force navigation');
+        assert.equal(h.messages.at(-1).hasFileChange, false);
+        assert.ok(ui.elements.get('btn-keep-all').disabled && ui.elements.get('btn-reject-all').disabled);
+        assert.equal(ui.elements.get('btn-edit-current').hidden, true);
+        assert.equal(previous.disabled, false);
+        assert.equal(next.disabled, false);
+        assert.equal(previous.title, before.filePath);
+        assert.equal(next.title, after.filePath);
+        ui.click('btn-next-file');
+        const stale = ui.sent.at(-1);
+        const replacement = make('/workspace/c.txt');
+        h.state.changes = [before, replacement];
+        await panel.handleMessage(stale);
+        assert.equal(panel.filePath, current.filePath, 'a stale click must not open the replacement');
+        ui.receive(h.messages.at(-1));
+        assert.equal(next.title, replacement.filePath);
+        const forward = action === 'keepAll';
+        ui.click(forward ? 'btn-next-file' : 'btn-prev-file');
+        await panel.handleMessage(ui.sent.at(-1));
+        ui.receive(h.messages.at(-1));
+        assert.equal(panel.filePath, forward ? replacement.filePath : before.filePath);
+        assert.equal(forward ? next.disabled : previous.disabled, true);
+        assert.equal(h.commands.length, 1, 'moving on must not make another review decision');
+        assert.deepEqual(h.state.updates, []);
+    });
+}
+
 for (const style of ['split','unified']) {
     await test(`Webview ${style} moves between rendered changes only and invalidates detached controls`, () => {
         const h = harness({filePath,fileName:'empty.m',originalContent:'a\nb\nc',currentContent:'A\nb\nC'});
