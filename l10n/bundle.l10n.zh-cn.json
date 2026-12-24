@@ -117,6 +117,7 @@
   "Reset Unknown Baselines": "重置未知基线",
   "Reset Unknown baselines for": "重置未知基线：",
   "Code Diff Tracker: No recent Revert is available to undo.": "Code Diff Tracker：近期没有可恢复的撤销操作。",
+  "Code Diff Tracker: No recent Keep is available to undo.": "Code Diff Tracker：近期没有可撤回的保留操作。",
   "Code Diff Tracker: No Git repository review is paused.": "Code Diff Tracker：没有处于暂停状态的 Git 仓库审阅。",
   "Choose the paused repository to archive and rebuild": "选择要归档并重建的已暂停仓库",
   "Code Diff Tracker: Wait for Git context initialization before restoring an archive.": "Code Diff Tracker：请等待 Git 上下文初始化完成，再恢复归档。",

@@ -92,7 +92,13 @@ Code Diff Tracker 是一个 VS Code 扩展，用来记录本地工作区文件�
 
 也可以对当前变化文件运行 **Open Native Review Snapshot**，或通过 **Review Text Changes Natively** 打开多文件视图。两侧均为绑定审阅版本的只读快照。VS Code 1.80、不提供 Multi Diff 的宿主以及超过 50 个待审文本的情况，使用明确的文件选择器和单文件 Diff 回退。50 只限制一次 Multi Diff 展示，不改变监控容量。
 
-在快照 **current 侧编辑器内右键**，可执行 **Keep Reviewed File**、**Revert Reviewed File**，或对准确选中的一个完整块执行 Keep/Revert。部分选区、含删除行的块、过期快照或目标不明确时会拒绝；块无法安全映射时使用文件级审阅。块级 Revert 沿用未保存缓冲区语义，必要时保存真实文件后重新打开快照。
+在快照 **current 侧编辑器内右键**，可执行 **Keep Reviewed File**、**Revert Reviewed File**，或对准确选中的一个完整块执行 Keep/Revert。部分选区、含删除行的块、过期快照或目标不明确时会拒绝。块无法安全映射时使用文件级审阅。
+
+**逐块撤销（Revert）** 把选中的修改块恢复到基线，只保存该文件，即使关闭了自动保存也会生效。在源码编辑器内按 **Ctrl+Z**（macOS 为 **⌘Z**）可恢复撤销前的文本。关闭自动保存时，需要再保存一次才能把恢复的文本写回磁盘。
+
+如果保存时格式化或运行代码操作可能改写其他行，或清理空格、调整文件尾换行会改变结果，扩展会在逐块撤销前提示并停止。保存后还会核对编辑器和磁盘。其他扩展仍可能在保存期间改写内容。核验失败时，请先检查源码、待审修改和恢复记录，再决定是否重试。
+
+**保留（Keep）** 将已保存的文本纳入审阅基线，源码保持原样。用 **撤回上次保留（Undo Last Keep）** 可恢复本次会话中最近一次单文件或单块保留前的基线和待审修改。也可以在对应源码编辑器中、输入或离开前按 **Ctrl+Z**（**⌘Z**）。继续输入后，快捷键由编辑器处理。批量操作和 Git 暂停期间的保留不启用此快捷键。会话、监控范围、已接受的基线或源码发生变化时，撤回可能失效。
 
 `diffTracker.nativeQuickDiff` 是独立开关，默认仍为 `false`；选择 Native Review 不会自动启用它。显式启用后可使用 **Code Diff Tracker Review** gutter provider。它的 **Open Native Review Snapshot** 菜单只打开新审阅，不直接应用缺少版本信息的 Quick Diff hunk。非文本和未知资源继续保留在原有 Changes 视图。
 

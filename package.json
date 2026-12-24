@@ -435,6 +435,12 @@
         "icon": "$(discard)"
       },
       {
+        "command": "diffTracker.undoLastKeep",
+        "title": "%command.undoLastKeep%",
+        "category": "Code Diff Tracker",
+        "icon": "$(discard)"
+      },
+      {
         "command": "diffTracker.rebuildGitBaseline",
         "title": "%command.rebuildGitBaseline%",
         "category": "Code Diff Tracker",
@@ -1068,6 +1074,12 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "diffTracker.undoKeepInEditor",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "editorTextFocus && resourceScheme == file && resourcePath in diffTracker.undoKeepPaths && !activeEditorIsDirty && !editorReadonly && !inSnippetMode && !suggestWidgetVisible && !renameInputVisible"
+      },
       {
         "command": "diffTracker.comments.add",
         "key": "alt+c",

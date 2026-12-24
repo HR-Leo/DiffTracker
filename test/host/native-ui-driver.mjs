@@ -10,7 +10,7 @@ const ACTION = 'Open Native Review Snapshot';
 const TIMEOUT = 20_000;
 const OPERATIONS = new Set([
     'quick-diff-state', 'click-quick-diff', 'multi-diff-state', 'focus-multi-diff', 'pick-native-file',
-    'click-native-action'
+    'click-native-action', 'undo-in-editor'
 ]);
 const NATIVE_ACTIONS = new Set([
     'Keep Selected Whole Block', 'Revert Selected Whole Block', 'Keep Reviewed File', 'Revert Reviewed File'
@@ -416,6 +416,15 @@ export async function runNativeUiDriver(portText, operation, argument) {
         };
         if (operation === 'quick-diff-state' || operation === 'multi-diff-state') {
             return { operation, state: await inspect('state') };
+        }
+        if (operation === 'undo-in-editor') {
+            await until('the fixture text editor to receive keyboard focus', async () =>
+                (await inspect('state')).activeElement?.inEditor);
+            for (const type of ['keyDown', 'keyUp']) {
+                await cdp.send('Input.dispatchKeyEvent', { type, modifiers: process.platform === 'darwin' ? 4 : 2,
+                    key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90 });
+            }
+            return { operation };
         }
         if (operation === 'click-native-action') {
             const focused = await inspect('state');

@@ -8,6 +8,27 @@ export function registerRecheckObservationCoverage(h, fixture) {
     const ownerFor = directory => [...nativeDirectoryWatchers].reverse().find(owner =>
         owner.active && path.resolve(String(owner.directory)) === directory);
     const savedState = tracker => JSON.parse(fs.readFileSync(path.join(tracker.storageUri.fsPath, 'session-state.json'), 'utf8'));
+    test('ISSUE-100 committed explicit exclusion retires Keep undo even after re-inclusion', () => fixture(async ({ tracker, dir, scope }) => {
+        const target = path.join(dir, 'reinclude.txt');
+        await tracker.refreshIgnoreMatchers();
+        fs.writeFileSync(target, 'before');
+        tracker.recordScannedBaseline(target, await tracker.readFileSnapshot(Uri.file(target)), 'workspace');
+        fs.writeFileSync(target, 'after');
+        await tracker.readFileAndUpdate(target, Uri.file(target));
+        assert.equal((await tracker.keepAllChangesInFile(target)).status, 'success');
+        assert.equal(tracker.getUndoKeepTarget(), target);
+        const exclusion = validateAndCanonicalizeScope({
+            mode: 'rules', includes: [], excludes: [{ scope: 'all', pattern: '/reinclude.txt' }]
+        }, tracker.currentWorkspaceRootIdentities());
+        assert.ok(exclusion.ok);
+        assert.equal((await tracker.applyConfiguredMonitoringScope(exclusion.scope)).status, 'applied');
+        assert.equal(tracker.getOriginalContent(target), undefined);
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status, 'applied');
+        assert.equal(await tracker.undoLastKeep(), undefined);
+        assert.equal(tracker.getTrackedChange(target), undefined);
+        assert.equal(fs.readFileSync(target, 'utf8'), 'after');
+    }, 'rules'));
     test('RECHECK ignored directory gap sleeps across reload and wakes on policy removal', () => fixture(async context => {
         let {tracker} = context;
         const {dir, scope} = context;

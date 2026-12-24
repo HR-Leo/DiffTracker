@@ -27,6 +27,7 @@
   "command.revertAllChanges": "撤销文本更改",
   "command.keepAllChanges": "保留 / 确认所有更改",
   "command.undoLastRevert": "恢复上次撤销",
+  "command.undoLastKeep": "撤回上次保留",
   "command.rebuildGitBaseline": "归档并重建已暂停的 Git 审阅基线",
   "command.restoreArchivedGitReview": "恢复已归档的 Git 审阅",
   "command.acknowledgeOpaqueChange": "确认只读更改",

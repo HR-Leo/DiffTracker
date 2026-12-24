@@ -316,6 +316,59 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(new NativeReviewAdapter(diffTracker, reportAction));
 
+    // A Keep does not create an editor edit. Give its *next* Undo a narrow
+    // binding on the original file, including a return from a read-only view.
+    // Any typing or leaving that editor returns the key to VS Code.
+    let keepPath: string | undefined;
+    let keepEditor: { document: vscode.TextDocument; version: number } | undefined;
+    const clearKeepKey = () => {
+        keepPath = undefined;
+        keepEditor = undefined;
+        void vscode.commands.executeCommand('setContext', 'diffTracker.undoKeepPaths', []);
+    };
+    const focusKeepTarget = (editor: vscode.TextEditor | undefined) => {
+        if (!keepPath) { return; }
+        const document = editor?.document;
+        if (keepEditor && document !== keepEditor.document) { clearKeepKey(); return; }
+        if (document?.uri.scheme !== 'file' || document.uri.fsPath !== keepPath || document.isDirty) { return; }
+        keepEditor = { document, version: document.version };
+        void vscode.commands.executeCommand('setContext', 'diffTracker.undoKeepPaths', [keepPath]);
+    };
+    const undoKeep = async () => {
+        clearKeepKey();
+        const result = await diffTracker.undoLastKeep();
+        if (result) { return reportAction(result); }
+        void vscode.window.showInformationMessage(t('Code Diff Tracker: No recent Keep is available to undo.'));
+        return undefined;
+    };
+    context.subscriptions.push(
+        diffTracker.onDidChangeUndoKeep(filePath => {
+            clearKeepKey();
+            if (filePath) {
+                keepPath = vscode.Uri.file(filePath).fsPath;
+                focusKeepTarget(vscode.window.activeTextEditor);
+            }
+        }),
+        vscode.window.onDidChangeActiveTextEditor(focusKeepTarget),
+        vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+            if (keepPath && document.uri.scheme === 'file' && document.uri.fsPath === keepPath &&
+                (contentChanges.length || document.isDirty)) { clearKeepKey(); }
+        }),
+        vscode.workspace.onDidCloseTextDocument(document => {
+            if (document === keepEditor?.document) { clearKeepKey(); }
+        }),
+        vscode.commands.registerCommand('diffTracker.undoLastKeep', undoKeep),
+        vscode.commands.registerCommand('diffTracker.undoKeepInEditor', () => {
+            const document = vscode.window.activeTextEditor?.document;
+            if (!keepEditor || document !== keepEditor.document || document.isDirty || document.isClosed ||
+                document.version !== keepEditor.version || diffTracker.getUndoKeepTarget() !== document.uri.fsPath) {
+                clearKeepKey();
+                return;
+            }
+            return undoKeep();
+        })
+    );
+
     const reportBatch = (verb: string, result: BatchActionResult): BatchActionResult => {
         refreshReview();
         const summary = tr`${t(verb)} ${result.succeeded} file(s); ${result.failed} not completed.`;

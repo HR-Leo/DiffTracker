@@ -657,17 +657,18 @@ module.exports = async function runExtensionHostScenario() {
         await existingDocument.save();
         await untilStable('clean review after native whole-file Redo', async () => !(await pending('existing.txt')));
 
-        // Hunk WorkspaceEdit is buffer-only and native Undo/Redo keeps disk untouched until save.
+        // Revert persists one hunk. Native Undo restores the edit in the editor.
         await write('existing.txt', 'hunk changed\n');
         await untilStable('hunk pending review', () => pending('existing.txt'));
         await until('clean editor reload after external write', () => existingDocument.getText() === 'hunk changed\n');
         const hunkResult = await vscode.commands.executeCommand('diffTracker._testRevertBlock', uri('existing.txt').fsPath);
-        assert.equal(hunkResult.status, 'success');
+        assert.equal(hunkResult.status, 'success', hunkResult.reason);
         assert.equal(existingDocument.getText(), 'base\n');
-        assert.equal(existingDocument.isDirty, true);
-        assert.equal(await read('existing.txt'), 'hunk changed\n');
+        assert.equal(existingDocument.isDirty, false);
+        assert.equal(await read('existing.txt'), 'base\n');
         await nativeHistory('undo');
         await until('native hunk Undo', () => existingDocument.getText() === 'hunk changed\n');
+        assert.equal(await read('existing.txt'), 'base\n');
         await nativeHistory('redo');
         await until('native hunk Redo', () => existingDocument.getText() === 'base\n');
         await existingDocument.save();

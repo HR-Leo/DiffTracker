@@ -1017,14 +1017,242 @@ test('DT-09 destructive recovery requires manual deletion and retains its record
     fs.writeFileSync(p,'new external work');assert.equal((await tracker.undoLastRevert()).succeeded,0);assert.equal(disk(p),'new external work');
     fs.unlinkSync(p);assert.equal((await tracker.undoLastRevert()).succeeded,1);assert.equal(tracker.revertHistory.length,0);
 });
-test('DT-09 block recovery restores only the dirty buffer and never saves it',async()=>{
+test('DT-09 legacy buffer recovery restores only the dirty buffer and never saves it',async()=>{
     const p=file(); seed(p,'base\n','changed\n'); await scan(p); const block=tracker.getChangeBlocks(p)[0];
-    assert.ok(succeeded(await tracker.revertBlock(p,block.blockId))); const doc=document(p);
+    assert.ok(block);
+    const item=tracker.createRevertItem(p,{exists:true,content:'changed\n'},{exists:true,content:'base\n'},'buffer');
+    assert.ok(await tracker.prepareRevertRecord([item]));
+    const doc=document(p);doc.text='base\n';doc.version++;doc.isDirty=true;
     assert.equal(doc.getText(),'base\n'); assert.equal(doc.isDirty,true); assert.equal(disk(p),'changed\n');
     const beforeSave=counters.save; const undo=await tracker.undoLastRevert();
     assert.equal(undo.succeeded,1); assert.equal(doc.getText(),'changed\n'); assert.equal(doc.isDirty,true);
     assert.equal(disk(p),'changed\n'); assert.equal(counters.save,beforeSave);
 });
+test('ISSUE-100 partial Revert saves just its selected change and disk recovery restores it', async () => {
+    const target = file(), sibling = file();
+    seed(target, 'first\nmiddle\nlast\n', 'FIRST\nmiddle\nLAST\n');
+    seed(sibling, 'old', 'disk');
+    await scan(target);
+    const other = document(sibling);
+    other.text = 'unrelated dirty editor'; other.isDirty = true;
+    const saves = counters.save;
+    const result = await tracker.revertBlock(target, tracker.getChangeBlocks(target)[0].blockId);
+    assert.equal(result.status, 'success', result.reason);
+    assert.equal(counters.save, saves + 1);
+    assert.equal(document(target).isDirty, false);
+    assert.equal(disk(target), 'first\nmiddle\nLAST\n');
+    assert.equal(pending(target).currentContent, disk(target));
+    assert.equal(tracker.getChangeBlocks(target).length, 1);
+    assert.equal(tracker.revertHistory.at(-1).items[0].saveMode, 'disk');
+    assert.equal((await tracker.undoLastRevert()).succeeded, 1);
+    assert.equal(disk(target), 'FIRST\nmiddle\nLAST\n');
+    assert.equal(other.isDirty, true);
+    assert.equal(other.getText(), 'unrelated dirty editor');
+    assert.equal(disk(sibling), 'disk');
+});
+for (const [key, value, suffix, shouldSave] of [
+    ['trimTrailingWhitespace', true, '  \n', false],
+    ['insertFinalNewline', true, '', false],
+    ['trimFinalNewlines', true, '\n\n', false],
+    ['formatOnSave', true, '\n', false],
+    ['codeActionsOnSave', { 'source.fixAll': 'explicit' }, '\n', false],
+    ['codeActionsOnSave', ['source.organizeImports'], '\n', false],
+    ['codeActionsOnSave', { 'source.fixAll': 'never' }, '\n', true],
+    ['trimTrailingWhitespace', true, '\n', true],
+    ['insertFinalNewline', true, '\n', true],
+    ['trimFinalNewlines', true, '\n', true]
+]) {
+    test(`ISSUE-100 block Revert preflights ${key} ${JSON.stringify(value)} with suffix ${JSON.stringify(suffix)}`, async () => {
+        const p = file();
+        const original = 'before\nmiddle\nlast\n';
+        const current = 'AFTER\nmiddle\nLAST' + suffix;
+        seed(p, original, current); await scan(p);
+        const doc = document(p), token = tracker.getReviewToken(p);
+        const [block, other] = tracker.getChangeBlocks(p);
+        assert.ok(block && other);
+        vscodeExcludes = { [key]: value };
+        const before = { ...counters };
+        const result = await tracker.revertBlock(p, block.blockId, token);
+        assert.equal(result.status, shouldSave ? 'success' : 'conflict', result.reason);
+        const expected = shouldSave ? current.replace('AFTER', 'before') : current;
+        assert.equal(doc.getText(), expected);
+        assert.equal(disk(p), expected);
+        assert.equal(doc.isDirty, false);
+        assert.equal(counters.apply, before.apply + Number(shouldSave));
+        assert.equal(counters.save, before.save + Number(shouldSave));
+        assert.equal(tracker.revertHistory.length, Number(shouldSave));
+        if (!shouldSave) { assert.deepEqual(tracker.getReviewToken(p), token); }
+    });
+}
+for (const scenario of ['save false', 'save throws', 'disk changed', 'new input', 'save participant', 'replace during readback']) {
+    test(`ISSUE-100 block Revert retains review and recovery on ${scenario}`, async () => {
+        const target = file(), storage = file('storage');
+        tracker.storageUri = Uri.file(storage);
+        seed(target, 'base\n', 'changed\n'); await scan(target);
+        const doc = document(target), save = doc.save.bind(doc);
+        const apply = vscode.workspace.applyEdit;
+        const before = counters.save;
+        if (scenario === 'save false') { faults.set(target, {save:false}); }
+        if (scenario === 'save throws') { faults.set(target, {save:error('EACCES')}); }
+        if (scenario === 'disk changed' || scenario === 'new input') {
+            vscode.workspace.applyEdit = async edit => {
+                const applied = await apply(edit);
+                if (scenario === 'disk changed') { fs.writeFileSync(target, 'concurrent external text'); }
+                else { doc.text = 'later typing'; doc.version++; }
+                return applied;
+            };
+        }
+        if (scenario === 'save participant' || scenario === 'replace during readback') {
+            doc.save = async () => {
+                if (scenario === 'save participant') { doc.text = 'participant output'; doc.version++; }
+                const saved = await save();
+                if (scenario === 'replace during readback') { fs.writeFileSync(target, 'new external work'); }
+                return saved;
+            };
+        }
+        try {
+            const result = await tracker.revertBlock(target, tracker.getChangeBlocks(target)[0].blockId);
+            assert.notEqual(result.status, 'success', scenario);
+            assert.equal(result.bufferChanged, true);
+            assert.equal(tracker.getOriginalContent(target), 'base\n');
+            assert.ok(pending(target));
+            assert.equal(tracker.revertHistory.length, 1);
+            assert.equal(JSON.parse(disk(path.join(storage, 'session-state.json'))).revertHistory[0].items[0].saveMode, 'disk');
+            if (scenario === 'new input' || scenario === 'disk changed') { assert.equal(counters.save, before); }
+            const expected = {'disk changed':'concurrent external text', 'save participant':'participant output',
+                'replace during readback':'new external work'}[scenario] ?? 'changed\n';
+            assert.equal(disk(target), expected);
+            if (scenario === 'new input') { assert.equal(doc.getText(), 'later typing'); }
+        } finally { vscode.workspace.applyEdit = apply; }
+    });
+}
+for (const kind of ['file','block','new','deleted','stopped']) {
+    test(`ISSUE-100 Undo Last Keep restores a ${kind} review without source edits`, async () => {
+        const target = file(), storage = file('storage');
+        tracker.storageUri = Uri.file(storage);
+        const original = 'first\nmiddle\nlast\n', edited = 'FIRST\nmiddle\nLAST\n';
+        if (kind === 'new') {
+            fs.writeFileSync(target, edited);
+            await tracker.onExternalFileCreated(Uri.file(target));
+        } else {
+            seed(target, original, edited);
+            if (kind === 'deleted') { fs.unlinkSync(target); }
+            await scan(target);
+        }
+        if (kind === 'stopped') { tracker.stopRecording(); }
+        const before = tracker.getReviewToken(target);
+        if (kind !== 'deleted') { fs.utimesSync(target, 1, 1); }
+        const calls = [counters.apply, counters.save];
+        const kept = kind === 'block' ? await tracker.keepBlock(target, tracker.getChangeBlocks(target)[0].blockId)
+            : await tracker.keepAllChangesInFile(target);
+        assert.equal(kept.status, 'success', kept.reason);
+        assert.equal(tracker.getUndoKeepTarget(), target);
+        const undone = await tracker.undoLastKeep();
+        assert.equal(undone.status, 'success', undone.reason);
+        assert.deepEqual(tracker.getReviewToken(target), before);
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        assert.equal(await tracker.undoLastKeep(), undefined);
+        assert.deepEqual([counters.apply, counters.save], calls);
+        assert.equal(fs.existsSync(target), kind !== 'deleted');
+        if (kind !== 'deleted') {
+            assert.equal(disk(target), edited);
+            assert.equal(fs.statSync(target).mtimeMs, 1000, 'Keep and its undo never rewrote the source file');
+        }
+        assert.equal(tracker.baselineExistingFiles.has(target), kind !== 'new');
+        assert.equal(await tracker.flushPendingPersistence(), true);
+        await tracker.dispose();
+        tracker = new DiffTracker(Uri.file(storage));
+        assert.equal(await tracker.restorePersistedState(), 'restored');
+        assert.equal(tracker.getOriginalContent(target), kind === 'new' ? '' : original);
+        assert.ok(pending(target));
+    });
+}
+for (const event of ['write', 'delete', 'unavailable']) {
+    test(`ISSUE-100 Undo Last Keep preserves a late ${event} at baseline publication`, async () => {
+        const target = file();
+        tracker.storageUri = Uri.file(file('storage'));
+        seed(target, 'old', 'accepted');
+        await scan(target);
+        assert.equal((await tracker.keepAllChangesInFile(target)).status, 'success');
+        const listener = tracker.onDidChangeBaselineState(state => {
+            if (state !== 'ready') { return; }
+            listener.dispose();
+            if (event === 'write') { fs.writeFileSync(target, 'newer'); }
+            if (event === 'delete') { fs.unlinkSync(target); }
+            if (event === 'unavailable') { tracker.markFileUnavailable(target, 'New evidence after commit'); }
+        });
+        const result = await tracker.undoLastKeep();
+        assert.equal(result.status, 'success', result.reason);
+        assert.equal(tracker.getOriginalContent(target), 'old');
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        if (event === 'unavailable') {
+            assert.equal(pending(target)?.unavailableReason, 'New evidence after commit');
+        } else if (event === 'delete') {
+            assert.equal(pending(target)?.isDeleted, true);
+        } else {
+            assert.equal(pending(target)?.currentContent, 'newer');
+        }
+    });
+}
+for (const scenario of ['dirty','new bytes','epoch','persistence','batch']) {
+    test(`ISSUE-100 Undo Last Keep refuses ${scenario} without overwriting source or accepted baseline`, async () => {
+        const target=file(), storage=file('storage'); tracker.storageUri=Uri.file(storage);
+        seed(target,'old','accepted'); await scan(target);
+        if (scenario === 'batch') { assert.equal((await tracker.keepAllChanges()).succeeded,1); }
+        else { assert.equal((await tracker.keepAllChangesInFile(target)).status,'success'); }
+        if (scenario === 'dirty') { document(target).text='my later typing'; document(target).isDirty=true; }
+        if (scenario === 'new bytes') { fs.writeFileSync(target,'new bytes'); }
+        if (scenario === 'epoch') { tracker.advanceEpoch(); }
+        if (scenario === 'persistence') { faults.set(path.join(storage,'session-state.tmp.json'),{write:error('EACCES')}); }
+        fs.utimesSync(target, 1, 1);
+        const before=[counters.apply, counters.save];
+        const result=await tracker.undoLastKeep();
+        assert.notEqual(result?.status,'success');
+        assert.equal(tracker.getOriginalContent(target),'accepted');
+        assert.equal(disk(target),scenario==='new bytes'?'new bytes':'accepted');
+        if (scenario==='dirty') { assert.equal(document(target).getText(),'my later typing'); }
+        assert.deepEqual([counters.apply, counters.save],before);
+        assert.equal(fs.statSync(target).mtimeMs, 1000);
+        if (scenario==='epoch'||scenario==='batch') { assert.equal(tracker.getUndoKeepTarget(),undefined); }
+        faults.clear();
+    });
+}
+for (const observation of ['unchanged', 'own save', 'external bytes', 'later editor']) {
+    test(`ISSUE-100 block verifies a dirty watcher notification with ${observation}`, async () => {
+        const p = file();
+        seed(p, 'base\n', 'changed\n'); await scan(p);
+        const token = tracker.getReviewToken(p), doc = document(p);
+        const apply = vscode.workspace.applyEdit;
+        const save = doc.save.bind(doc);
+        const calls = counters.save;
+        try {
+            if (observation === 'own save') {
+                doc.save = async () => {
+                    fs.writeFileSync(p, doc.getText());
+                    await tracker.onExternalFileChanged(doc.uri);
+                    return save();
+                };
+            } else {
+                vscode.workspace.applyEdit = async edit => {
+                    const result = await apply(edit);
+                    if (observation === 'external bytes') { fs.writeFileSync(p, 'external version\n'); }
+                    if (observation === 'later editor') { doc.version += 2; }
+                    await tracker.onExternalFileChanged(doc.uri);
+                    // A second writer returning to the original bytes must
+                    // not cancel a conflict that was actually observed.
+                    if (observation === 'external bytes') { fs.writeFileSync(p, 'changed\n'); }
+                    return result;
+                };
+            }
+            const result = await tracker.revertBlock(p, tracker.getChangeBlocks(p)[0].blockId, token);
+            const expected = ['own save', 'unchanged'].includes(observation);
+            assert.equal(result.status === 'success', expected, result.reason);
+            assert.equal(counters.save, calls + Number(expected));
+            assert.equal(disk(p), expected ? 'base\n' : 'changed\n');
+            assert.equal(doc.isDirty, !expected);
+        } finally { vscode.workspace.applyEdit = apply; }
+    });
+}
 test('DT-09 persisted recovery history survives reload and restores the reviewed file',async()=>{
     const p=file(); seed(p,'baseline','changed'); await scan(p);
     const storage=path.join(root,`storage-${index++}`); tracker.storageUri=Uri.file(storage);
@@ -1500,8 +1728,8 @@ for(const order of [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]) {
             else {
                 assert.ok(succeeded(await tracker.revertBlock(p,block.blockId)));remaining.splice(remaining.indexOf(id),1);
                 assert.equal(document(p).getText(),render(remaining),'Revert edits the buffer');
-                assert.equal(disk(p),before,'hunk Revert preserves existing unsaved behavior');
-                assert.ok(await document(p).save());await scan(p);
+                assert.equal(disk(p),render(remaining),'hunk Revert saves only the selected change');
+                assert.equal(document(p).isDirty,false);await scan(p);
             }
             assert.equal(tracker.getOriginalContent(p),render(accepted),'only selected Keep enters baseline');
             assert.equal(disk(p),render(remaining),'only selected Revert changes working file');
@@ -2735,7 +2963,7 @@ for(const action of ['revert','undo']) for(const transition of ['branch','operat
     await gate.entered;tracker.observeGitContext({...context,...(transition==='branch'?{headName:'other'}:{inProgress:true})});gate.release();
     const outcome=await operation,result=action==='undo'?outcome.results[0]:outcome;
     assert.equal(result.status,'conflict');assert.equal(result.bufferChanged,true);assert.equal(tracker.revertHistory.length,1);
-    assert.equal(disk(p),'changed\n');assert.equal(document(p).isDirty,true);
+    assert.equal(disk(p),action==='undo'?'base\n':'changed\n');assert.equal(document(p).isDirty,true);
 });
 for(const action of ['revert','undo']) test(`DT-08 late block ${action} completion cannot mutate new-session review or flags`,async()=>{
     const p=file();seed(p,'base\n','changed\n');await scan(p);const block=tracker.getChangeBlocks(p)[0];
@@ -2755,18 +2983,18 @@ test('DT-04 block Revert revalidates after recovery persistence before touching 
     const doc=document(p);doc.text='new editor work';doc.isDirty=true;doc.version++;gate.release();
     assert.equal((await operation).status,'conflict');assert.equal(counters.apply,before);assert.equal(doc.getText(),'new editor work');
 });
-test('DT-09 buffer Undo retains recovery if baseline changes during apply',async()=>{
+test('DT-09 saved block Undo retains recovery if baseline changes during apply',async()=>{
     const p=file();seed(p,'base\n','changed\n');await scan(p);await tracker.revertBlock(p,tracker.getChangeBlocks(p)[0].blockId);
     const gate=pause(p,'apply'),operation=tracker.undoLastRevert();await gate.entered;
     tracker.fileSnapshots.set(p,'replacement baseline');gate.release();const result=(await operation).results[0];
     assert.equal(result.status,'conflict');assert.equal(result.bufferChanged,true);assert.equal(tracker.revertHistory.length,1);
-    assert.equal(tracker.getOriginalContent(p),'replacement baseline');assert.equal(disk(p),'changed\n');
+    assert.equal(tracker.getOriginalContent(p),'replacement baseline');assert.equal(disk(p),'base\n');
 });
-test('DT-09 buffer Undo reports changed buffer when applyEdit throws after mutation',async()=>{
+test('DT-09 saved block Undo reports changed buffer when applyEdit throws after mutation',async()=>{
     const p=file();seed(p,'base\n','changed\n');await scan(p);await tracker.revertBlock(p,tracker.getChangeBlocks(p)[0].blockId);
     faults.set(p,{afterApply:error('after edit')});const result=(await tracker.undoLastRevert()).results[0];
     assert.equal(result.status,'failed');assert.equal(result.bufferChanged,true);assert.equal(tracker.revertHistory.length,1);
-    assert.equal(disk(p),'changed\n');assert.equal(document(p).isDirty,true);
+    assert.equal(disk(p),'base\n');assert.equal(document(p).isDirty,true);
 });
 test('DT-09 old recovery cleanup cannot remove a new-session record with the same ID',async()=>{
     const p=file();seed(p,'base','changed');await scan(p);await tracker.revertBlock(p,tracker.getChangeBlocks(p)[0].blockId);

@@ -27,6 +27,7 @@
   "command.revertAllChanges": "Revert Text Changes",
   "command.keepAllChanges": "Accept / Acknowledge All Changes",
   "command.undoLastRevert": "Undo Last Revert",
+  "command.undoLastKeep": "Undo Last Keep",
   "command.rebuildGitBaseline": "Archive and Rebuild Paused Git Baseline",
   "command.restoreArchivedGitReview": "Restore Archived Git Review",
   "command.acknowledgeOpaqueChange": "Acknowledge Read-only Change",

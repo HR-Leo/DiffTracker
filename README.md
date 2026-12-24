@@ -190,7 +190,13 @@ Choose **Native Review** in **Settings → Display → Default open mode**, or s
 
 You can also run **Open Native Review Snapshot** for the active changed file, or **Review Text Changes Natively** for a multi-file view. Both sides are read-only, version-bound snapshots. VS Code 1.80 and hosts without Multi Diff use an explicit file picker and single-file Diff; more than 50 text changes also use this bounded fallback. This limit applies to one Multi Diff view, not the monitoring capacity.
 
-Right-click inside the snapshot's current side to **Keep Reviewed File**, **Revert Reviewed File**, or act on one exactly selected whole block. Partial selections, deleted-line blocks, stale snapshots, and ambiguous editor targets are refused. Use file-level review when a block cannot be mapped safely. Block Revert retains the existing unsaved-buffer behavior; save the real file when required, then open a fresh snapshot.
+Right-click inside the snapshot's current side to **Keep Reviewed File**, **Revert Reviewed File**, or act on one exactly selected whole block. Partial selections, deleted-line blocks, stale snapshots, and ambiguous editor targets are refused. Use file-level review when a block cannot be mapped safely.
+
+**Block Revert** restores a block to its baseline and saves only that file, even with Auto Save off. Press **Ctrl+Z** (macOS **⌘Z**) in the source editor to bring back the previous text. With Auto Save off, save that edit to put it back on disk.
+
+Block Revert refuses to start if format-on-save or code actions could rewrite other lines, or if whitespace or newline settings would change the result. The extension checks the editor and disk again after saving. An extension that modifies text during save can still alter the file. If verification fails, inspect the source, pending review and recovery record before retrying.
+
+**Keep** accepts saved text into the review baseline without rewriting the source. **Undo Last Keep** restores the previous baseline and pending changes for the most recent single file or block in this session. You can also press **Ctrl+Z** (**⌘Z**) in the matching source editor before typing or leaving it. Later typing uses the editor's own Undo. Batch actions and Git-paused reviews do not enable this shortcut. Changes to the session, monitoring scope, accepted baseline or source can invalidate the command.
 
 The separate `diffTracker.nativeQuickDiff` setting remains `false` by default; selecting Native Review does not enable it. Enable it explicitly to use the **Code Diff Tracker Review** gutter provider. Its **Open Native Review Snapshot** menu opens a fresh review; it does not directly apply unversioned Quick Diff hunks. Read-only/unknown resources remain in the existing Changes view.
 
