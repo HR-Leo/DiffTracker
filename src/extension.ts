@@ -99,7 +99,7 @@ export async function activate(context: vscode.ExtensionContext) {
     statusBarManager = new StatusBarManager(diffTracker);
     originalContentProvider = new OriginalContentProvider(diffTracker);
     inlineContentProvider = new InlineContentProvider(diffTracker);
-    codeLensProvider = new DiffCodeLensProvider(diffTracker);
+    codeLensProvider = new DiffCodeLensProvider(diffTracker, decorationManager);
     settingsTreeDataProvider = new SettingsTreeDataProvider(diffTracker);
     // A fresh workspace with no legacy Global rules can safely adopt the default
     // Rules scope before recording starts. Restored V1/V2/V3 sessions remain in
@@ -315,6 +315,59 @@ export async function activate(context: vscode.ExtensionContext) {
     };
 
     context.subscriptions.push(new NativeReviewAdapter(diffTracker, reportAction));
+
+    // A Keep does not create an editor edit. Give its *next* Undo a narrow
+    // binding on the original file, including a return from a read-only view.
+    // Any typing or leaving that editor returns the key to VS Code.
+    let keepPath: string | undefined;
+    let keepEditor: { document: vscode.TextDocument; version: number } | undefined;
+    const clearKeepKey = () => {
+        keepPath = undefined;
+        keepEditor = undefined;
+        void vscode.commands.executeCommand('setContext', 'diffTracker.undoKeepPaths', []);
+    };
+    const focusKeepTarget = (editor: vscode.TextEditor | undefined) => {
+        if (!keepPath) { return; }
+        const document = editor?.document;
+        if (keepEditor && document !== keepEditor.document) { clearKeepKey(); return; }
+        if (document?.uri.scheme !== 'file' || document.uri.fsPath !== keepPath || document.isDirty) { return; }
+        keepEditor = { document, version: document.version };
+        void vscode.commands.executeCommand('setContext', 'diffTracker.undoKeepPaths', [keepPath]);
+    };
+    const undoKeep = async () => {
+        clearKeepKey();
+        const result = await diffTracker.undoLastKeep();
+        if (result) { return reportAction(result); }
+        void vscode.window.showInformationMessage(t('Code Diff Tracker: No recent Keep is available to undo.'));
+        return undefined;
+    };
+    context.subscriptions.push(
+        diffTracker.onDidChangeUndoKeep(filePath => {
+            clearKeepKey();
+            if (filePath) {
+                keepPath = vscode.Uri.file(filePath).fsPath;
+                focusKeepTarget(vscode.window.activeTextEditor);
+            }
+        }),
+        vscode.window.onDidChangeActiveTextEditor(focusKeepTarget),
+        vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+            if (keepPath && document.uri.scheme === 'file' && document.uri.fsPath === keepPath &&
+                (contentChanges.length || document.isDirty)) { clearKeepKey(); }
+        }),
+        vscode.workspace.onDidCloseTextDocument(document => {
+            if (document === keepEditor?.document) { clearKeepKey(); }
+        }),
+        vscode.commands.registerCommand('diffTracker.undoLastKeep', undoKeep),
+        vscode.commands.registerCommand('diffTracker.undoKeepInEditor', () => {
+            const document = vscode.window.activeTextEditor?.document;
+            if (!keepEditor || document !== keepEditor.document || document.isDirty || document.isClosed ||
+                document.version !== keepEditor.version || diffTracker.getUndoKeepTarget() !== document.uri.fsPath) {
+                clearKeepKey();
+                return;
+            }
+            return undoKeep();
+        })
+    );
 
     const reportBatch = (verb: string, result: BatchActionResult): BatchActionResult => {
         refreshReview();
@@ -1176,17 +1229,19 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Block-wise revert command
     context.subscriptions.push(
-        vscode.commands.registerCommand('diffTracker.revertBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken) => {
+        vscode.commands.registerCommand('diffTracker.revertBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken, origin?: 'webview') => {
             if (!token) { return missingReview(filePath); }
-            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.revertBlock(filePath, blockRef, token)));
+            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.revertBlock(filePath, blockRef, token),
+                origin === 'webview' ? undefined : { ref: blockRef, token, action: 'revert' }));
         })
     );
 
     // Block-wise keep command
     context.subscriptions.push(
-        vscode.commands.registerCommand('diffTracker.keepBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken) => {
+        vscode.commands.registerCommand('diffTracker.keepBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken, origin?: 'webview') => {
             if (!token) { return missingReview(filePath); }
-            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.keepBlock(filePath, blockRef, token)));
+            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.keepBlock(filePath, blockRef, token),
+                origin === 'webview' ? undefined : { ref: blockRef, token, action: 'keep' }));
         })
     );
 
@@ -1497,6 +1552,13 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Update decorations when switching editors
     context.subscriptions.push(
+        vscode.workspace.onDidChangeTextDocument(({ document }) => {
+            if (document.uri.scheme !== 'diff-tracker-inline') { return; }
+            for (const editor of vscode.window.visibleTextEditors) {
+                if (editor.document === document) { decorationManager.updateDecorations(editor); }
+            }
+            codeLensProvider.refresh();
+        }),
         vscode.window.onDidChangeActiveTextEditor(editor => {
             if (editor) {
                 decorationManager.updateDecorations(editor);

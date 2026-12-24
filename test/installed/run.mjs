@@ -66,7 +66,9 @@ function profile(name, legacy) {
         'extensions.autoUpdate': 'off', 'extensions.autoCheckUpdates': false,
         'update.mode': 'none', 'window.restoreWindows': 'none',
         'workbench.startupEditor': 'none', 'workbench.enableExperiments': false,
-        ...(legacy ? { 'diffTracker.watchExclude': legacyRules } : {})
+        // The fresh recovery profile deliberately records both text and
+        // opaque resources. Leave the released upgrade profile unconfigured.
+        ...(legacy ? { 'diffTracker.watchExclude': legacyRules } : { 'diffTracker.onlyRecordReviewableText': false })
     };
     const settingsPath = path.join(userData, 'User', 'settings.json');
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2));

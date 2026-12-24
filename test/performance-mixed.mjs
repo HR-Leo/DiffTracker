@@ -72,7 +72,8 @@ class Uri {
     toString() { return pathToFileURL(this.fsPath).href; }
 }
 const folder = { uri: Uri.file(root), name: 'mixed-performance' };
-const configuration = new Map();
+// This benchmark measures mixed text and opaque identities explicitly.
+const configuration = new Map([['onlyRecordReviewableText', false]]);
 const configurationChanged = new Emitter();
 const hostWatchers = new Set();
 const nativeWatchers = new Map();

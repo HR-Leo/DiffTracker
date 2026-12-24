@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { webviewText, webviewLanguage, webviewMeta, webviewReason, webviewDiagnostics } from './utils/webviewL10n';
 import { DiffTracker } from './diffTracker';
+import { ignoredCacheDirectories } from './utils/cacheDirectories';
 import { MonitoringScopeApplyOutcome, MonitoringScopeConfirmation, MonitoringScopeController, QuickExclusionProposal, ScopeOperationReportToken } from './monitoringScopeController';
 import { MonitoringScopeRequest } from './monitoringScope';
 import { planQuickExclusionDraft, QuickExclusionDraftPlan, QuickExclusionDraftSnapshot } from './quickExclusionDraft';
@@ -112,6 +113,10 @@ export class WatchExcludePanel {
         }
         if (message.command === 'reload') {
             await this.postStatus();
+            return;
+        }
+        if (message.command === 'editCacheDirectories') {
+            await vscode.commands.executeCommand('workbench.action.openSettings', '@id:diffTracker.ignoredCacheDirectories');
             return;
         }
         // A redelivered UI action still belongs to its original invocation.
@@ -461,6 +466,7 @@ export class WatchExcludePanel {
         const status = this.scopeController.getStatus();
         void this.postDisplayMessage({
             command: 'scopeStatus',
+            ignoredCacheDirectories: ignoredCacheDirectories(),
             requestVersion: this.scopeController.getRequestVersion(),
             operationOutcome: status.operationOutcome,
             lifecycle: status.lifecycle,
@@ -532,6 +538,12 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--vscode-textCodeB
 <p>${webviewText('Save and Apply validates this draft, confirms expanded access and review discards together, and verifies the resulting observation state. Workspace files are not modified.')}</p>
 <label for="mode">${webviewText('Requested mode')}</label>
 <select id="mode"><option value="rules">${webviewText('Rules')}</option><option value="wholeWorkspace">${webviewText('Whole Workspace')}</option></select>
+<fieldset>
+<legend>${webviewText('Ignored cache directories in Rules')}</legend>
+<code id="cache-directories"></code>
+<p>${webviewText('Remove names in Settings to turn off individual defaults. Explicit includes override these defaults. Whole Workspace does not use them.')}</p>
+<button id="edit-cache-directories" class="secondary">${webviewText('Edit cache directories in Settings')}</button>
+</fieldset>
 <label for="includes">${webviewText('Explicit includes (JSON array)')}</label>
 <textarea id="includes" spellcheck="false"></textarea>
 <fieldset>

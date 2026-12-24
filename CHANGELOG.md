@@ -2,8 +2,21 @@
 
 ## 0.9.1
 
+### Review changes
+
+- Double-click the current text in a Webview diff to edit it in place. Preview the diff, resume at your selection, or press **Ctrl+S** (**⌘S** on macOS) to save and keep reviewing in the same panel. The original stays read-only. If the source changes, you can copy your draft before discarding it.
+- Use **Previous / Next** at the top right to switch files in sidebar order and **↑ / ↓** beside a change to move within a file. In the source editor, use **↑ Previous / ↓ Next** or turn on **Reveal next change in file** to advance after keeping or reverting a block.
+- Reverting a block saves only the affected file, even with Auto Save off. **Keep** accepts saved text without rewriting it. Use **Undo Last Keep** to restore the last eligible file or block review. In the matching source editor, **Ctrl+Z** (**⌘Z** on macOS) can undo that Keep before you type or switch editors.
+- Create and edit your own comments and replies below the selection. Drafts survive a moved or missing selection, and an older draft cannot overwrite a newer conversation. Thanks to @HR-Leo for the inline editor and draft handling in #104.
+
+### Recording defaults
+
+- **Only record reviewable text** is now on by default for new resources. Upgrades preserve explicit settings, recorded baselines and pending reviews. Use `diffTracker.reviewableTextExtensions` to include additional text formats.
+- Rules mode now skips `__pycache__`, `.pytest_cache`, `.mypy_cache` and `.ruff_cache` by default. Adjust `diffTracker.ignoredCacheDirectories` to keep watching any of them.
+
 ### Fixed
 
+- Restore recording after a burst of directory activity during startup and reduce repeated coverage warnings while active folders change.
 - In Rules mode, stop showing stale directory coverage warnings for folders that `.gitignore` excludes and that have no pending review or monitored descendants. Restore the warning if the folder comes back into scope.
 - When a pending scope blocks coverage checks, show **Pending Scope** above **Monitoring Coverage Limited** and point to the saved request before offering another exclusion.
 - Keep a coverage recheck available when a parent folder takes over a child folder's unfinished watcher setup during a burst of file changes.
@@ -12,6 +25,13 @@
 
 ### 中文
 
+- 在 Webview 中双击当前版本的文本即可原地编辑。可预览差异后回到原选区，也可按 **Ctrl+S**（macOS 为 **⌘S**）保存并继续审阅。原文保持只读。若源文件有新变化，可以先复制草稿再放弃。
+- 在 Webview 右上角用 **上一份 / 下一份** 按侧栏顺序切换文件，在修改块旁用 **↑ / ↓** 定位。源码编辑器中可点 **↑ 上一处 / ↓ 下一处**，也可开启 **自动定位文件内的下一处变更**，在保留或撤销一处后自动跳转。
+- 逐块撤销后自动保存目标文件，即使关闭了自动保存也能继续审阅。**保留** 只更新审阅基线。用 **撤回上次保留** 可恢复最近一次符合条件的单文件或单块审阅，在对应源码编辑器中输入或切走前也可按 **Ctrl+Z**（macOS 为 **⌘Z**）撤回。
+- 可在选区下方新建和编辑自己的批注与回复。原文移动或消失时保留草稿，讨论有更新时阻止旧草稿覆盖新内容。感谢 @HR-Leo 在 #104 中贡献行内编辑和草稿保留功能。
+- 新资源默认开启 **仅记录可审阅文本**。升级时保留显式设置、已有基线和待审修改。可用 `diffTracker.reviewableTextExtensions` 额外纳入其他文本格式。
+- 规则模式默认忽略 `__pycache__`、`.pytest_cache`、`.mypy_cache` 和 `.ruff_cache` 四类缓存目录。可通过 `diffTracker.ignoredCacheDirectories` 调整。
+- 修复启动期间目录密集变动可能导致录制恢复失败的问题，减少活跃目录反复出现的覆盖告警。
 - 在规则模式下，已被 `.gitignore` 排除且没有待审阅内容或受监控子项的目录不再显示过期的覆盖告警。重新纳入监控后，仍待复查的告警会恢复。
 - 当待处理的监控范围阻止覆盖检查时，在覆盖告警上方显示 **Pending Scope**，引导用户先处理已保存的请求，再检查覆盖或添加排除项。
 - 修复批量文件变动时父目录接管尚未完成的子目录监听，可能使父、子目录同时残留覆盖告警的问题。

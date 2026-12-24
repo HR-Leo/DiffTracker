@@ -146,8 +146,7 @@ export function registerNativeReviewInvariants(h) {
             editor.selections = [{ start: { line: 1, character: 0 }, end: { line: 2, character: 0 }, isEmpty: false }];
             assert.equal((await ui.run('revertSelectedBlock', current))?.status, 'success');
             assert.equal(h.document(p).getText(), 'one\r\ntwo\r\n');
-            assert.equal(h.document(p).isDirty, true, 'existing block Revert remains an unsaved editor edit');
-            await h.document(p).save();
+            assert.equal(h.document(p).isDirty, false, 'block Revert saves the reviewed target');
             assert.equal(fs.readFileSync(p, 'utf8'), 'one\r\ntwo\r\n');
         } finally { ui.restore(); }
     });

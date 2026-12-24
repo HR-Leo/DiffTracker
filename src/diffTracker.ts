@@ -1,6 +1,8 @@
 import { localizeReason } from './l10n';
 import * as vscode from 'vscode';
 import { displayFileName } from './utils/displayPath';
+import { TextEditorPolicy } from './utils/textEditorPolicy';
+import { ignoredCacheDirectories, isInCacheDirectory } from './utils/cacheDirectories';
 import * as Diff from 'diff';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -514,6 +516,28 @@ export interface ReviewToken {
     currentRevision: string;
 }
 
+interface KeptReview {
+    review: ReviewToken;
+    signature: string;
+    scopeRevision: string;
+    releasedAtPolicy?: number;
+    previous: FileDiff;
+    existed: boolean;
+    mode: number | undefined;
+    acceptedRevision: string;
+    acceptedMode: number | undefined;
+}
+
+/** The extension retains this object. The Webview receives only the draft text. */
+export interface CurrentTextEdit {
+    readonly review: ReviewToken;
+    readonly document: vscode.TextDocument;
+    readonly version: number;
+    readonly content: string;
+}
+
+type ReviewedEdit = CurrentTextEdit & { next: string; source: 'block' | 'webview' };
+
 export interface OpaqueReviewToken {
     filePath: string;
     epoch: number;
@@ -569,7 +593,7 @@ export interface MonitoringScopePreflightResult {
 }
 
 type CurrentFileState =
-    | { kind: 'text'; content: string; mode?: number }
+    | { kind: 'text'; content: string; mode?: number; readOnly?: boolean }
     | { kind: 'missing' }
     | { kind: 'unavailable'; reason: string; reasonCode?: string; targetKind?: 'file' | 'directory'; size?: number; mtime?: number; fingerprint?: string };
 
@@ -760,6 +784,7 @@ export class DiffTracker {
     }
 
     private advanceEpoch(): number {
+        this.setUndoKeep(undefined);
         for (const batch of new Set([...this.runtimeCreationPublications.values()].map(item=>item.batch))) {
             if (batch) { this.retainDirectoryPublicationUncertainty(batch.root); }
         }
@@ -801,6 +826,7 @@ export class DiffTracker {
         this.importedDirectoryResumePromise = undefined;
         this.workspaceRootCaseSensitivityCache.clear();
         this.activeWriteFiles.clear();
+        this.activeReviewedEdit = undefined;
         this.pendingWriteFiles.clear();
         const epoch = ++this.sessionEpoch;
         this._onDidChangeLifecycleState.fire();
@@ -1026,12 +1052,14 @@ export class DiffTracker {
     private isRecording = false;
     private pendingWriteFiles = new Set<string>();
     private activeWriteFiles = new Set<string>();
+    private activeReviewedEdit?: ReviewedEdit;
     private fileSnapshots = new Map<string, string>();
     private baselineExistingFiles = new Set<string>();
     private unresolvedBaselineFiles: Map<string, string> = new UnresolvedBaselineMap();
     // Fixed-size conservative membership: no content or per-file persistent records.
     // False positives require explicit baseline reset; false absence is never inferred.
     private suppressedResourceBloom = Buffer.alloc(2048);
+    private readonly textEditors = new TextEditorPolicy(pattern => this.expandSimpleBraceGlob(pattern));
 
     private opaqueBaselineFiles = new Map<string, OpaqueBaselineState>();
     private largeFileReminders = new Map<string, LargeFileReminderState>();
@@ -1162,6 +1190,10 @@ export class DiffTracker {
     private readonly maxRevertHistory = 10;
     private nextRevertRecordId = 1;
     private revertHistory: PersistedRevertRecord[] = [];
+    private activeKeep?: ReviewToken;
+    private lastKeep?: KeptReview;
+    private readonly undoKeepChanged = new vscode.EventEmitter<string | undefined>();
+    public readonly onDidChangeUndoKeep = this.undoKeepChanged.event;
     private readonly preparedHistory = new Map<PersistedRevertRecord, PersistedRevertRecord[]>();
     private recoveryBlocked = false;
     private persistenceIssue: string | undefined;
@@ -1179,6 +1211,9 @@ export class DiffTracker {
     public readonly onDidChangeBaselineState = this._onDidChangeBaselineState.event;
 
     constructor(private readonly storageUri?: vscode.Uri) {
+        if (vscode.extensions?.onDidChange) {
+            this.disposables.push(vscode.extensions.onDidChange(() => this.textEditors.invalidate()));
+        }
         this.sessionWorkspaceRoots = this.getWorkspaceRoots();
         this.effectiveMonitoringScope = this.createLegacyEffectiveScopeForRoots(this.sessionWorkspaceRoots);
         this.disposables.push(
@@ -1221,6 +1256,8 @@ export class DiffTracker {
 
         this.disposables.push(
             vscode.workspace.onDidChangeConfiguration(e => {
+                if (e.affectsConfiguration('workbench.editorAssociations') || e.affectsConfiguration('files.readonlyInclude') ||
+                    e.affectsConfiguration('files.readonlyExclude')) { this.textEditors.invalidate(); }
                 if (e.affectsConfiguration('diffTracker.enableSourceTracking')) {
                     // Presentation only: retain reviews, baselines, Undo and
                     // the sessions used by archive-restore concurrency guards.
@@ -1233,7 +1270,9 @@ export class DiffTracker {
                 const watcherCoverageChanged = e.affectsConfiguration('files.watcherExclude');
                 const ordinaryExcludeChanged =
                     e.affectsConfiguration('search.exclude') ||
-                    e.affectsConfiguration('files.exclude');
+                    e.affectsConfiguration('files.exclude') ||
+                    (this.effectiveMonitoringScope.kind === 'configured' && this.effectiveMonitoringScope.mode === 'rules' &&
+                        e.affectsConfiguration('diffTracker.ignoredCacheDirectories'));
                 if (automationPolicyChanged || legacyWatchPolicyChanged ||
                     watcherCoverageChanged || ordinaryExcludeChanged) {
                     if (this.archiveRestoreTask) { this.archiveRestorePolicyChanged = true; }
@@ -1545,6 +1584,7 @@ export class DiffTracker {
             this.externalWatcherEnabled = false;
         }
         if (state.isRecording || failOnActivity) {
+            if (observeForReconciliation) { this.reconcileCacheBaselines(true); }
             await this.rebuildTrackedChangesFromSnapshots();
         }
         if (!this.isCurrentEpoch(epoch)) { return 'blocked'; }
@@ -5741,6 +5781,9 @@ export class DiffTracker {
 
     private releaseRetainedReviewBaseline(filePath: string): void {
         if (!this.retainedReviewPaths.has(filePath) || this.trackedChanges.has(filePath)) { return; }
+        // A concurrent ignore refresh can see the candidate as clean while Keep
+        // still needs its bytes for rollback or the final comparison with disk.
+        if (this.activeKeep?.filePath === filePath && this.isCurrentEpoch(this.activeKeep.epoch)) { return; }
         this.releaseScopeBaselineData(filePath);
         this.schedulePersistState();
     }
@@ -7698,6 +7741,9 @@ export class DiffTracker {
             this.commitSupplementalCoverageTargets(supplementalCoveragePlan.targets);
             committed = true;
             this.committedScopeDuringApply = undefined;
+            if (this.lastKeep && this.lastKeep.scopeRevision !== scope.scopeRevision) {
+                this.setUndoKeep(undefined);
+            }
             this.endBaselineTransaction(transaction, true);
             result.status = 'applied';
             result.reason = undefined;
@@ -8513,6 +8559,7 @@ export class DiffTracker {
         // persistence barrier and deadlock Apply before its capture phase.
         if (this.baselineTransaction || !this.isRecording || (!changed && this.pendingImportedDirectoryReconciliation.size === 0) || previousMatchers.size === 0 ||
             this.restoringEpoch !== undefined || this.baselineBuilding || !this.snapshotInitialized) { return; }
+        if (changed) { this.reconcileCacheBaselines(false); }
         const restored = [...this.pendingImportedDirectoryReconciliation];
         const restoredMarkers = new Set(restored.filter(directory =>
             this.isImportedDirectoryCoverageGap(this.coverageGaps.get(path.resolve(directory)))
@@ -9386,6 +9433,7 @@ export class DiffTracker {
             : [];
         const basePatterns = [
             ...this.getDefaultExcludePatterns(),
+            ...(configured?.mode === 'rules' ? ignoredCacheDirectories().map(name => `${name}/`) : []),
             ...this.getVsCodeExcludePatterns(folder.uri),
             ...watchExcludes
         ];
@@ -9785,7 +9833,9 @@ export class DiffTracker {
                     ? 'Explicit DiffTracker inclusion overrides ordinary ignore policy'
                     : decision.source === 'wholeWorkspace'
                         ? 'Whole Workspace target scope'
-                        : decision.monitored ? 'Not ignored' : 'Matched ordinary ignore policy';
+                        : decision.monitored ? 'Not ignored'
+                        : isInCacheDirectory(relPath, ignoredCacheDirectories()) ? 'Matched a Rules cache directory'
+                        : 'Matched ordinary ignore policy';
             return { ignored: !decision.monitored, reason };
         }
         return { ignored: ordinaryIgnored, reason: ordinaryIgnored ? 'Matched legacy ignore rules' : 'Not ignored' };
@@ -9875,6 +9925,41 @@ export class DiffTracker {
         this.retainedReviewPaths.add(filePath);
         this.markFileUnavailable(filePath, this.rootIdentityUnavailableReason);
         return true;
+    }
+
+    private reconcileCacheBaselines(restoring: boolean): void {
+        const scope = this.effectiveMonitoringScope;
+        if (scope.kind !== 'configured' || scope.mode !== 'rules') { return; }
+        const names = ignoredCacheDirectories();
+        if (!names.length) { return; }
+        // Reload has only before-images until it reconstructs the reviews. A
+        // live policy change already knows which paths are pending. Retaining
+        // a clean snapshot here would import ignored writes on the next reload.
+        let released = false;
+        for (const paths of [this.fileSnapshots.keys(), this.opaqueBaselineFiles.keys(),
+            this.unresolvedBaselineFiles.keys(), this.largeFileReminders.keys()]) {
+            for (const filePath of paths) {
+                if (this.retainedReviewPaths.has(filePath)) { continue; }
+                const uri = vscode.Uri.file(filePath);
+                const folder = vscode.workspace.getWorkspaceFolder(uri);
+                if (!folder || folder.uri.scheme !== 'file') { continue; }
+                const relative = this.toPosixPath(path.relative(folder.uri.fsPath, filePath));
+                if (!isInCacheDirectory(relative, names) || this.pendingScopeExplicitlyExcludes(uri) ||
+                    !this.isPathIgnored(uri, false, false, false)) { continue; }
+                const decision = evaluateConfiguredScope(scope, this.workspaceRootIdentityForFolder(folder), relative, false);
+                if (decision.source !== 'ordinaryPolicy') { continue; }
+                if (restoring || this.trackedChanges.has(filePath) || this.hasDirtyDocument(filePath) ||
+                    this.pendingExternalChanges.has(filePath) || this.pendingWriteFiles.has(filePath) ||
+                    this.coverageGaps.get(filePath)?.file || this.unresolvedBaselineFiles.has(filePath)) {
+                    this.retainedReviewPaths.add(filePath);
+                } else {
+                    this.releaseScopeBaselineData(filePath);
+                    if (this.lastKeep?.review.filePath === filePath) { this.setUndoKeep(undefined); }
+                    released = true;
+                }
+            }
+        }
+        if (released) { this.schedulePersistState(); }
     }
 
     private pruneIgnoredTrackedChanges(): void {
@@ -10569,7 +10654,9 @@ export class DiffTracker {
                 return { kind: 'unavailable', reason: 'Binary content is unsupported', size: stat.size, mtime: stat.mtime, fingerprint: createHash('sha256').update(content).digest('hex') };
             }
             try {
-                return { kind: 'text', content: new TextDecoder('utf-8', { fatal: true }).decode(content), mode: fs.statSync(uri.fsPath).mode & 0o777 };
+                return { kind: 'text', content: new TextDecoder('utf-8', { fatal: true }).decode(content),
+                    mode: fs.statSync(uri.fsPath).mode & 0o777,
+                    ...(afterStat.permissions && (afterStat.permissions & vscode.FilePermission.Readonly) ? { readOnly: true } : {}) };
             } catch {
                 return { kind: 'unavailable', reason: 'Unsupported text encoding (expected UTF-8)', size: stat.size, mtime: stat.mtime, fingerprint: createHash('sha256').update(content).digest('hex') };
             }
@@ -10659,15 +10746,19 @@ export class DiffTracker {
     }
 
     private onlyRecordReviewableText(): boolean {
-        return vscode.workspace.getConfiguration('diffTracker').get<boolean>('onlyRecordReviewableText', false);
+        return vscode.workspace.getConfiguration('diffTracker').get<boolean>('onlyRecordReviewableText', true);
     }
 
     private suppressUnsupportedResource(filePath: string, state: CurrentFileState): boolean {
-        if (!this.onlyRecordReviewableText() ||
-            (!this.isLargeFileState(state) && !this.isStableUnsupportedState(state)) ||
-            this.fileSnapshots.has(filePath) || this.opaqueBaselineFiles.has(filePath) ||
+        // Never reclassify an existing baseline, a pending review or unresolved
+        // evidence just because the default or a file association changed.
+        if (this.fileSnapshots.has(filePath) || this.opaqueBaselineFiles.has(filePath) ||
             this.largeFileReminders.has(filePath) || this.hasDirtyDocument(filePath) ||
-            this.hasScanUncertainty(filePath)) { return false; }
+            this.hasScanUncertainty(filePath) || !this.onlyRecordReviewableText()) { return false; }
+        if (state.kind === 'text') {
+            if (!state.readOnly && (state.mode === undefined || (state.mode & 0o222) !== 0) &&
+                this.textEditors.allows(vscode.Uri.file(filePath))) { return false; }
+        } else if (!this.isLargeFileState(state) && !this.isStableUnsupportedState(state)) { return false; }
         const transient = this.isRecording && !this.baselineBuilding && this.restoringEpoch === undefined &&
             !this.baselineTransaction && !this.retainedReviewPaths.has(filePath) &&
             this.unresolvedBaselineFiles.get(filePath) === textFilterReadRaceReason &&
@@ -11138,7 +11229,7 @@ export class DiffTracker {
             if (await this.isUntrackedDirectory(uri)) { continue; }
             if (!this.isCurrentEpoch(epoch)) { return; }
             if (this.isPathIgnored(uri) || this.fileSnapshots.has(filePath) || this.unresolvedBaselineFiles.has(filePath) || this.opaqueBaselineFiles.has(filePath) || this.largeFileReminders.has(filePath)) { continue; }
-            if (vscode.workspace.getConfiguration('diffTracker').get<boolean>('onlyRecordReviewableText', false)) {
+            if (this.onlyRecordReviewableText()) {
                 const state = await this.readFileSnapshot(uri);
                 if (!this.isCurrentEpoch(epoch) || (recheckCurrent && !recheckCurrent())) { return; }
                 if (this.suppressUnsupportedResource(filePath, state)) { continue; }
@@ -11335,15 +11426,14 @@ export class DiffTracker {
             return false;
         }
 
+        // A textual header does not make a binary payload safe to edit.
+        if (content.includes(0)) { return true; }
         const sampleSize = Math.min(content.length, 8192);
         let nonPrintableCount = 0;
 
         for (let i = 0; i < sampleSize; i++) {
             const byte = content[i];
 
-            if (byte === 0x00) {
-                return true;
-            }
 
             const isAsciiControl = byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d;
             const isDel = byte === 0x7f;
@@ -11649,6 +11739,14 @@ export class DiffTracker {
 
             const doc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && this.canonicalTrackingPath(d.uri.fsPath) === filePath);
             if (doc && doc.isDirty) {
+                // A watcher can publish the save before VS Code clears isDirty.
+                // Accept only exact before/after bytes of this serialized edit.
+                // A third identity invalidates it even if the file changes back.
+                const edit = this.activeReviewedEdit;
+                if (edit && edit.review.filePath === filePath && edit.document === doc && !doc.isClosed &&
+                    edit.version + 1 === doc.version && edit.next === doc.getText() && this.matchesReview(edit.review) &&
+                    (this.diskIdentityStillCurrent(filePath, { kind: 'text', content: edit.next }) ||
+                        this.diskIdentityStillCurrent(filePath, { kind: 'text', content: edit.content }))) { return; }
                 this.markFileUnavailable(filePath, 'External change while editor has unsaved content; reconcile disk and buffer before review');
                 return;
             }
@@ -13931,8 +14029,12 @@ export class DiffTracker {
         return transaction;
     }
 
-    private acknowledgedIdentityStillCurrent(filePath: string, approved: CurrentFileState, metadataRetries = 1): boolean {
-        if (this.hasDirtyDocument(filePath) || this.validateResourceTarget(filePath)) { return false; }
+    private acknowledgedIdentityStillCurrent(filePath: string, approved: CurrentFileState): boolean {
+        return !this.hasDirtyDocument(filePath) && this.diskIdentityStillCurrent(filePath, approved);
+    }
+
+    private diskIdentityStillCurrent(filePath: string, approved: CurrentFileState, metadataRetries = 1): boolean {
+        if (this.validateResourceTarget(filePath)) { return false; }
         // No await separates this authoritative read from intent deletion. Hash
         // in fixed-size chunks, at most the approved byte count; never adopt a
         // newer identity or retry indefinitely when notifications keep arriving.
@@ -13970,7 +14072,7 @@ export class DiffTracker {
             // Retry that same identity once, never recapture or accept new bytes.
             fs.closeSync(descriptor);
             descriptor = undefined;
-            return this.acknowledgedIdentityStillCurrent(filePath, approved, metadataRetries - 1);
+            return this.diskIdentityStillCurrent(filePath, approved, metadataRetries - 1);
         } catch (error) {
             return approved.kind === 'missing' && this.isFileNotFound(error);
         } finally {
@@ -14267,7 +14369,7 @@ export class DiffTracker {
         const acceptedPaths = new Set<string>();
         const acknowledgedPaths = new Set<string>();
         for (const token of [...textTokens]) {
-            const result = await this.keepAllChangesInFile(token.filePath, token);
+            const result = await this.keepAllChangesInFile(token.filePath, token, false);
             results.push(result);
             if (result.status === 'success') { acceptedPaths.add(token.filePath); }
         }
@@ -14345,7 +14447,7 @@ export class DiffTracker {
     }
 
     public async keepAllChanges(tokens: ReviewToken[] = this.getReviewTokens()): Promise<BatchActionResult> {
-        return this.runReviewedBatch(tokens, token => this.keepAllChangesInFile(token.filePath, token));
+        return this.runReviewedBatch(tokens, token => this.keepAllChangesInFile(token.filePath, token, false));
     }
 
     private async runReviewedBatch(tokens: ReviewToken[], action: (token: ReviewToken) => Promise<ActionResult>): Promise<BatchActionResult> {
@@ -14368,6 +14470,7 @@ export class DiffTracker {
         token: ReviewToken | undefined,
         preparedBatch?: PreparedBatchRevert
     ): Promise<ActionResult> {
+        this.setUndoKeep(undefined);
         return this.queueFileAction(
             filePath,
             token,
@@ -14574,6 +14677,7 @@ export class DiffTracker {
 
     private async performUndoLastRevert(epoch: number): Promise<BatchActionResult> {
         if (!this.isCurrentEpoch(epoch)) { return { results: [], succeeded: 0, failed: 0 }; }
+        this.setUndoKeep(undefined);
         const record = this.revertHistory[this.revertHistory.length - 1];
         if (!record) { return { results: [], succeeded: 0, failed: 0 }; }
         const results: ActionResult[] = [];
@@ -14888,7 +14992,175 @@ export class DiffTracker {
             this.queueFileAction(filePath, token, review => this.revertBlockReviewed(filePath, blockRef, review)));
     }
 
+    private canEditCurrentText(review: ReviewToken): boolean {
+        const { filePath } = review;
+        return this.isRecording && vscode.workspace.isTrusted && this.matchesReview(review) &&
+            this.trackedChanges.get(filePath)?.isDeleted === false && !this.validateActionTarget(filePath) &&
+            !this.isPathIgnored(vscode.Uri.file(filePath)) && !this.pendingWriteFiles.has(filePath) &&
+            vscode.workspace.fs.isWritableFileSystem('file') === true;
+    }
+
+    private async isWritableDocument(document: vscode.TextDocument): Promise<boolean> {
+        const uri = document.uri;
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (uri.scheme !== 'file' || !folder || document.isClosed) { return false; }
+        try {
+            const stat = await vscode.workspace.fs.stat(uri);
+            if (stat.type !== vscode.FileType.File || (stat.permissions ?? 0) & vscode.FilePermission.Readonly) { return false; }
+            if (this.textEditors.isReadOnly(uri)) { return false; }
+            fs.accessSync(uri.fsPath, fs.constants.W_OK);
+            return (fs.statSync(uri.fsPath).mode & 0o222) !== 0;
+        } catch { return false; }
+    }
+
+    public async prepareCurrentTextEdit(review: ReviewToken): Promise<CurrentTextEdit | undefined> {
+        if (!this.canEditCurrentText(review) || !await this.verifyReview(review)) { return undefined; }
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(review.filePath));
+        const version = document.version;
+        if (!await this.isWritableDocument(document) || !await this.verifyReview(review) ||
+            !this.canEditCurrentText(review) || document.isClosed || document.isDirty || version !== document.version ||
+            this.canonicalTrackingPath(document.uri.fsPath) !== review.filePath) { return undefined; }
+        const content = document.getText();
+        if (this.revision(content, true) !== review.currentRevision) { return undefined; }
+        return { review: { ...review }, document, version, content };
+    }
+
+    public applyCurrentTextEdit(draft: CurrentTextEdit, text: string, save: boolean,
+        stillOpen: () => boolean = () => true): Promise<ActionResult> {
+        const { review, document, version, content } = draft;
+        const { filePath } = review;
+        return this.queueRecoveryAction(async () => {
+            const conflict = 'The reviewed document changed or is read-only. Copy your draft before reloading.';
+            const valid = () => stillOpen() && this.canEditCurrentText(review) &&
+                !document.isClosed && !document.isDirty && document.version === version &&
+                this.canonicalTrackingPath(document.uri.fsPath) === filePath && document.getText() === content;
+            if (!valid() || !await this.isWritableDocument(document) || !await this.verifyReview(review) || !valid()) {
+                return this.actionResult(filePath, 'conflict', conflict);
+            }
+            const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+            const next = text.replace(/\r\n?|\n/g, eol);
+            const bytes = Buffer.from(next, 'utf8');
+            if (bytes.length > Math.min(this.maxFullContentBytes, 5 * 1024 * 1024) ||
+                next.startsWith('\ufeff') || bytes.toString('utf8') !== next || this.isLikelyBinaryContent(bytes)) {
+                return this.actionResult(filePath, 'failed', 'Only supported UTF-8 text up to 5 MiB can be applied');
+            }
+            if (next === content) { return this.actionResult(filePath, 'success'); }
+            // A WorkspaceEdit alone can mutate a session-readonly background
+            // model. VS Code rejects save() for that model even when clean.
+            // On a clean writable model it is a no-op (no save participants).
+            // Never run this check on a dirty or superseded working document.
+            const visibleEditor = () => vscode.window.visibleTextEditors.find(value => value.document === document);
+            let editor = visibleEditor();
+            if (!editor) {
+                if (!valid() || !await document.save() || !valid() ||
+                    !await this.isWritableDocument(document) || !await this.verifyReview(review) || !valid()) {
+                    return this.actionResult(filePath, 'conflict', conflict);
+                }
+                editor = visibleEditor();
+            }
+            const edit: ReviewedEdit = { ...draft, next, source: 'webview' };
+            this.setUndoKeep(undefined);
+            this.activeWriteFiles.add(filePath);
+            this.pendingWriteFiles.add(filePath);
+            this.activeReviewedEdit = edit;
+            try {
+                const range = this.getFullDocumentRange(document);
+                let applied: boolean;
+                if (editor) {
+                    applied = await editor.edit(builder => builder.replace(range, next));
+                } else {
+                    const workspaceEdit = new vscode.WorkspaceEdit();
+                    workspaceEdit.replace(document.uri, range, next);
+                    applied = await vscode.workspace.applyEdit(workspaceEdit);
+                }
+                if (!applied || document.isClosed || document.version !== version + 1 ||
+                    document.getText() !== next || !this.matchesReview(review) || !this.isRecording ||
+                    this.validateActionTarget(filePath)) {
+                    return this.actionResult(filePath, applied ? 'conflict' : 'failed', conflict, document.getText() !== content);
+                }
+                if (save) {
+                    if (!await this.isWritableDocument(document)) {
+                        return this.actionResult(filePath, 'conflict', conflict, true);
+                    }
+                    const failure = await this.saveReviewedEdit(edit,
+                        () => stillOpen() && this.isRecording && vscode.workspace.isTrusted);
+                    if (failure) { return failure; }
+                }
+                return this.actionResult(filePath, 'success', undefined, true);
+            } catch {
+                return this.actionResult(filePath, 'failed', 'The edit could not be completed. Check the source editor and copy your draft.',
+                    document.getText() !== content);
+            } finally {
+                if (this.isCurrentEpoch(review.epoch)) {
+                    this.activeReviewedEdit = undefined;
+                    this.activeWriteFiles.delete(filePath);
+                    this.pendingWriteFiles.delete(filePath);
+                    if (this.isRecording && !document.isClosed && !this.validateActionTarget(filePath)) {
+                        this.processDocumentChange(document);
+                    }
+                }
+            }
+        });
+    }
+
+    private blockSaveConflict(doc: vscode.TextDocument, next: string): string | undefined {
+        // TextDocument.save targets this document, but it runs save participants.
+        // Save Without Formatting operates on selected editors, not a pinned URI.
+        const files = vscode.workspace.getConfiguration('files', doc);
+        const editor = vscode.workspace.getConfiguration('editor', doc);
+        const actions = editor.get<unknown>('codeActionsOnSave');
+        const runsActions = Array.isArray(actions) ? actions.length > 0 :
+            actions && typeof actions === 'object' && Object.values(actions).some(value =>
+                value === true || value === 'always' || value === 'explicit');
+        if (editor.get<boolean>('formatOnSave') || runsActions ||
+            (files.get<boolean>('trimTrailingWhitespace') && /[ \t]$/m.test(next)) ||
+            (files.get<boolean>('insertFinalNewline') && next.length > 0 && !next.endsWith('\n')) ||
+            (files.get<boolean>('trimFinalNewlines') && /(?:\r?\n){2}$/.test(next))) {
+            return 'Save actions could change other lines. Review your save settings before reverting this block.';
+        }
+        return undefined;
+    }
+
+    // A save participant or a second writer can still change the file during save().
+    private async saveReviewedEdit(edit: ReviewedEdit, valid: () => boolean = () => true): Promise<ActionResult | undefined> {
+        const { review, document: doc, version: beforeVersion, content: beforeText, next: nextText } = edit;
+        const { filePath } = review;
+        const unchangedEdit = () => valid() && this.matchesReview(review) && !this.validateRevertTarget(filePath) &&
+            !doc.isClosed && doc.version === beforeVersion + 1 && doc.getText() === nextText;
+        // VS Code may surface an unsaved background model on its next dirty-file
+        // check. Verify the exact local bytes without more provider round trips
+        // between the writability check and save(). Re-read the saved file below.
+        let alreadySaved = false;
+        let matchesDisk: boolean;
+        if (edit.source === 'webview') {
+            alreadySaved = !doc.isDirty;
+            matchesDisk = this.diskIdentityStillCurrent(filePath, {
+                kind: 'text', content: alreadySaved ? nextText : beforeText
+            });
+        } else {
+            const disk = await this.readFileSnapshot(doc.uri);
+            alreadySaved = !doc.isDirty;
+            matchesDisk = disk.kind === 'text' && disk.content === (alreadySaved ? nextText : beforeText);
+        }
+        if (!unchangedEdit() || !matchesDisk) {
+            return this.actionResult(filePath, 'conflict', 'Disk or document changed during edit. Check the source editor.', true);
+        }
+        if (!alreadySaved && edit.source === 'block') {
+            const conflict = this.blockSaveConflict(doc, nextText);
+            if (conflict) { return this.actionResult(filePath, 'conflict', conflict, true); }
+        }
+        if (!alreadySaved && !await doc.save()) {
+            return this.actionResult(filePath, 'failed', 'Editor buffer changed but saving failed; pending review retained', true);
+        }
+        const saved = await this.readFileSnapshot(doc.uri);
+        if (!unchangedEdit() || doc.isDirty || saved.kind !== 'text' || saved.content !== nextText) {
+            return this.actionResult(filePath, 'conflict', 'Saved content could not be verified. Check the source editor.', true);
+        }
+        return undefined;
+    }
+
     private async revertBlockReviewed(filePath: string, blockRef: string | number, review: ReviewToken): Promise<ActionResult> {
+        this.setUndoKeep(undefined);
         const targetError = this.validateRevertTarget(filePath);
         if (targetError) { return this.actionResult(filePath, 'conflict', targetError); }
         const originalContent = this.fileSnapshots.get(filePath);
@@ -14917,6 +15189,7 @@ export class DiffTracker {
             }
             editedDocument = doc;
             beforeText = doc.getText();
+            const beforeVersion = doc.version;
             const currentModel = this.toTextLineModel(beforeText);
             const originalModel = this.toTextLineModel(originalContent);
             const nextLines = [...currentModel.lines];
@@ -14948,12 +15221,14 @@ export class DiffTracker {
             if (nextText === doc.getText()) {
                 return this.actionResult(filePath, 'success');
             }
+            const saveConflict = this.blockSaveConflict(doc, nextText);
+            if (saveConflict) { return this.actionResult(filePath, 'conflict', saveConflict); }
 
             const revertItem = this.createRevertItem(
                 filePath,
                 { exists: true, content: beforeText },
                 { exists: true, content: nextText },
-                'buffer'
+                'disk'
             );
             if (!revertItem) { return this.actionResult(filePath, 'failed', 'Cannot create a recovery record; block revert blocked'); }
             recoveryRecord = await this.prepareRevertRecord([revertItem]);
@@ -14966,12 +15241,13 @@ export class DiffTracker {
             edit.replace(uri, fullRange, nextText);
 
             const targetError = this.validateRevertTarget(filePath);
-            if (targetError || !await this.verifyReview(review) || doc.isDirty || doc.getText() !== beforeText) {
+            if (targetError || !await this.verifyReview(review) || doc.isClosed || doc.isDirty ||
+                doc.version !== beforeVersion || doc.getText() !== beforeText) {
                 await this.removeRevertRecord(recoveryRecord);
                 recoveryRecord = undefined;
                 return this.actionResult(filePath, 'conflict', targetError ?? 'Review or document changed while persisting recovery');
             }
-            const beforeEditError = this.validateRevertTarget(filePath);
+            const beforeEditError = this.validateRevertTarget(filePath) ?? this.blockSaveConflict(doc, nextText);
             if (beforeEditError) {
                 await this.removeRevertRecord(recoveryRecord);
                 recoveryRecord = undefined;
@@ -14979,6 +15255,9 @@ export class DiffTracker {
             }
             this.pendingWriteFiles.add(filePath);
             this.activeWriteFiles.add(filePath);
+            const reviewed: ReviewedEdit = { review, document: doc, version: beforeVersion, content: beforeText,
+                next: nextText, source: 'block' };
+            this.activeReviewedEdit = reviewed;
             const success = await vscode.workspace.applyEdit(edit);
             if (!this.isCurrentEpoch(review.epoch)) {
                 return this.actionResult(filePath, 'cancelled', 'Session changed during block edit', doc.getText() !== beforeText);
@@ -15005,9 +15284,9 @@ export class DiffTracker {
                 }
                 return this.actionResult(filePath, 'failed', 'Block edit was rejected; review retained', bufferChanged);
             }
-            this.pendingWriteFiles.delete(filePath);
-            if (doc.getText() !== nextText) {
+            if (doc.isClosed || doc.version !== beforeVersion + 1 || doc.getText() !== nextText) {
                 const bufferChanged = doc.getText() !== beforeText;
+                this.pendingWriteFiles.delete(filePath);
                 if (this.isRecording) { this.updateTrackedDiff(filePath, doc.getText()); }
                 if (!bufferChanged) {
                     await this.removeRevertRecord(recoveryRecord);
@@ -15016,7 +15295,18 @@ export class DiffTracker {
                 return this.actionResult(filePath, 'conflict', 'Document changed during block edit; review again', bufferChanged);
             }
 
+            const failure = await this.saveReviewedEdit(reviewed);
+            if (failure) {
+                if (!this.isCurrentEpoch(review.epoch)) {
+                    return this.actionResult(filePath, 'cancelled', 'Session changed during save', true);
+                }
+                if (!doc.isDirty) { this.pendingWriteFiles.delete(filePath); }
+                if (this.isRecording) { this.markFileUnavailable(filePath, failure.reason!); }
+                return failure;
+            }
+
             // Refresh immediately so WebView/CodeLens state does not wait for debounced document-change events.
+            this.pendingWriteFiles.delete(filePath);
             this.updateTrackedDiff(filePath, nextText);
             this.schedulePersistState();
             return this.actionResult(filePath, 'success', undefined, true);
@@ -15035,7 +15325,10 @@ export class DiffTracker {
             return this.actionResult(filePath, 'failed', 'Block action could not be completed; review retained', bufferChanged);
         } finally {
             if (recoveryRecord) { this.preparedHistory.delete(recoveryRecord); }
-            if (this.isCurrentEpoch(review.epoch)) { this.activeWriteFiles.delete(filePath); }
+            if (this.isCurrentEpoch(review.epoch)) {
+                this.activeReviewedEdit = undefined;
+                this.activeWriteFiles.delete(filePath);
+            }
         }
     }
 
@@ -15048,7 +15341,107 @@ export class DiffTracker {
         const context = this.captureKeepGitContext(filePath);
         const signature = token?.keepGitContextSignature ?? context.signature;
         return this.queueRecoveryAction(() => this.queueFileAction(filePath, token,
-            review => this.keepBlockReviewed(filePath, blockRef, review, signature)));
+            review => this.runKeep(review, signature, true, () => this.keepBlockReviewed(filePath, blockRef, review, signature))));
+    }
+
+    public getUndoKeepTarget(): string | undefined {
+        return this.lastKeep?.review.filePath;
+    }
+
+    private setUndoKeep(entry: KeptReview | undefined): void {
+        if (entry === this.lastKeep) { return; }
+        this.lastKeep = entry;
+        this.undoKeepChanged.fire(entry?.review.filePath);
+    }
+
+    private async runKeep(review: ReviewToken, signature: string, remember: boolean,
+        action: () => Promise<ActionResult>): Promise<ActionResult> {
+        this.setUndoKeep(undefined);
+        const { filePath } = review;
+        const change = this.trackedChanges.get(filePath);
+        const previous = remember && change ? { ...change } : undefined;
+        const existed = this.baselineExistingFiles.has(filePath);
+        const mode = this.fileModes.get(filePath);
+        const retained = this.retainedReviewPaths.has(filePath);
+        const { scopeRevision } = this.effectiveMonitoringScope;
+        const policy = this.ignorePolicyRevision;
+        // Recovery actions are serialized. Only the path being accepted needs
+        // to defer release, and only until its final refresh or rollback ends.
+        this.activeKeep = review;
+        let result: ActionResult;
+        try {
+            result = await action();
+        } finally {
+            this.activeKeep = undefined;
+            if (this.isCurrentEpoch(review.epoch)) { this.releaseRetainedReviewBaseline(filePath); }
+        }
+        const accepted = this.fileSnapshots.get(filePath);
+        const released = retained && accepted === undefined && !this.trackedChanges.has(filePath) &&
+            this.ignorePolicyRevision === policy && this.isPathIgnored(vscode.Uri.file(filePath));
+        if (result.status === 'success' && previous && (accepted !== undefined || released) &&
+            this.effectiveMonitoringScope.scopeRevision === scopeRevision && !this.validateActionTarget(filePath) &&
+            this.keepReviewStillCurrent(review, signature, true)) {
+            const acceptedRevision = accepted === undefined ? review.currentRevision
+                : this.revision(accepted, this.baselineExistingFiles.has(filePath));
+            if (acceptedRevision !== review.baselineRevision) {
+                this.setUndoKeep({ review: { ...review }, signature, previous, existed, mode, scopeRevision,
+                    ...(released ? { releasedAtPolicy: policy } : {}),
+                    acceptedRevision, acceptedMode: released ? this.readFileMode(filePath) : this.fileModes.get(filePath) });
+            }
+        }
+        return result;
+    }
+
+    /** Keep never writes the editor. Its single-session undo must not undo source edits either. */
+    public undoLastKeep(): Promise<ActionResult | undefined> {
+        const entry = this.lastKeep;
+        if (!entry) { return Promise.resolve(undefined); }
+        return this.queueRecoveryAction(async () => {
+            const { review, signature, previous, existed, mode, acceptedRevision, acceptedMode } = entry;
+            const { filePath, epoch } = review;
+            const accepted = this.fileSnapshots.get(filePath);
+            const released = entry.releasedAtPolicy !== undefined;
+            const uri = vscode.Uri.file(filePath);
+            const current = () => this.lastKeep === entry && !this.validateLiveGitTarget(filePath) &&
+                !this.getGitPauseReason(filePath) && !this.pendingScopeExplicitlyExcludes(uri) &&
+                this.effectiveMonitoringScope.scopeRevision === entry.scopeRevision &&
+                (!released || (this.ignorePolicyRevision === entry.releasedAtPolicy &&
+                    this.isPathIgnored(uri, false, false, false) && this.readFileMode(filePath) === acceptedMode)) &&
+                this.keepReviewStillCurrent(review, signature, true);
+            const matchesAccepted = released
+                ? !this.hasCapturedBaseline(filePath) && !this.trackedChanges.has(filePath) &&
+                    !this.unresolvedBaselineFiles.has(filePath) && !this.largeFileReminders.has(filePath)
+                : accepted !== undefined && this.revision(accepted, this.baselineExistingFiles.has(filePath)) === acceptedRevision &&
+                    this.fileModes.get(filePath) === acceptedMode;
+            if (this.validateActionReadiness() || !matchesAccepted || !current()) {
+                return this.actionResult(filePath, 'conflict', 'Cannot undo Keep because the file, baseline or session changed');
+            }
+            const transaction = this.beginKeepTransaction(filePath, review, signature);
+            // The final Keep of a retained review released its out-of-scope
+            // baseline. An explicit undo restores that exact path only.
+            if (released) { this.retainedReviewPaths.add(filePath); }
+            this.fileSnapshots.set(filePath, previous.originalContent);
+            if (existed) { this.baselineExistingFiles.add(filePath); } else { this.baselineExistingFiles.delete(filePath); }
+            if (mode === undefined) { this.fileModes.delete(filePath); } else { this.fileModes.set(filePath, mode); }
+            // Stopped sessions serialize the frozen review together with its baseline.
+            if (!this.isRecording) { this.setTrackedChange(filePath, previous); }
+            const valid = transaction.valid;
+            transaction.valid = () => !!valid?.() && current() &&
+                this.fileSnapshots.get(filePath) === previous.originalContent &&
+                this.baselineExistingFiles.has(filePath) === existed;
+            if (!await this.commitKeepTransaction(filePath, epoch, transaction)) {
+                return this.actionResult(filePath, 'failed', 'Could not restore the review; the accepted baseline was retained');
+            }
+            if (this.isCurrentEpoch(epoch)) {
+                this.setUndoKeep(undefined);
+                if (this.isRecording) {
+                    await this.refreshAfterKeep(filePath, epoch);
+                } else {
+                    this.restoreFrozenActionReview(filePath, previous);
+                }
+            }
+            return this.actionResult(filePath, 'success');
+        });
     }
 
     private beginKeepTransaction(filePath: string, review: ReviewToken, signature: string): BaselineTransaction {
@@ -15056,13 +15449,23 @@ export class DiffTracker {
         const stopped = !this.isRecording;
         const needsRecovery = !!(this.storageUri && this.gitContextProvider && this.getRepositoryOwner(filePath));
         const recovery = this.captureBaselineAcceptanceRecovery(needsRecovery);
-        const content = this.fileSnapshots.get(filePath)!;
+        const content = this.fileSnapshots.get(filePath);
         const mode = this.fileModes.get(filePath);
         const exists = this.baselineExistingFiles.has(filePath);
         const history = this.revertHistory;
         const building = this.baselineBuilding;
         const initialized = this.snapshotInitialized;
         const transaction = this.beginBaselineTransaction(() => {
+            if (content === undefined) {
+                // Failed undo of a released review must not leave a phantom
+                // baseline or an active watcher outside the configured scope.
+                this.releaseScopeBaselineData(filePath, true);
+                this.restoreFrozenActionReview(filePath, undefined);
+                this.revertHistory = history;
+                this.baselineBuilding = building;
+                this.snapshotInitialized = initialized;
+                return;
+            }
             // Callbacks may have updated or removed the review while the
             // candidate baseline was being persisted. Preserve that newer view.
             const latest = this.trackedChanges.get(filePath);
@@ -15200,7 +15603,8 @@ export class DiffTracker {
             const invalidTarget = this.isCurrentEpoch(epoch) && transaction.valid && !transaction.valid();
             this.endBaselineTransaction(transaction, committed);
             if (!committed) { await this.rollbackBaselineAcceptancePersistence(transaction, epoch, !!invalidTarget); }
-            if (!committed && this.isCurrentEpoch(epoch) && this.isRecording && !this.keepHasUnverifiedEvidence(filePath)) {
+            if (!committed && this.isCurrentEpoch(epoch) && this.isRecording && this.fileSnapshots.has(filePath) &&
+                !this.keepHasUnverifiedEvidence(filePath)) {
                 // Also cover edits with no delivered callback. A dirty buffer
                 // remains unavailable, with its latest contents visible.
                 const state = await this.readCurrentFileState(filePath);
@@ -15323,26 +15727,19 @@ export class DiffTracker {
             this.schedulePersistState();
             return this.actionResult(filePath, 'success');
         }
-        if (this.keepHasUnverifiedEvidence(filePath)) { return this.actionResult(filePath, 'success', 'Keep saved; newer unverified review remains pending'); }
-        const afterKeep = await this.readCurrentFileState(filePath);
-        if (!this.isCurrentEpoch(keepEpoch)) { return this.actionResult(filePath, 'success', 'Keep saved before the session changed'); }
-        if (this.keepHasUnverifiedEvidence(filePath)) { return this.actionResult(filePath, 'success', 'Keep saved; newer unverified review remains pending'); }
-        if (this.reconcileLargeFileReminder(filePath, afterKeep)) { return this.actionResult(filePath, 'success'); }
-        if (afterKeep.kind === 'unavailable') { this.markFileUnavailable(filePath, afterKeep.reason); }
-        else { this.updateTrackedDiff(filePath, afterKeep.kind === 'text' ? afterKeep.content : '', { baselineChanged: true, currentExists: afterKeep.kind === 'text' }); }
-        return this.actionResult(filePath, 'success');
+        return this.refreshAfterKeep(filePath, keepEpoch);
     }
 
     /**
      * Keep all changes in a file (accept all changes)
      * Updates the snapshot to match current document content
      */
-    public keepAllChangesInFile(filePath: string, token = this.getReviewToken(filePath)): Promise<ActionResult> {
+    public keepAllChangesInFile(filePath: string, token = this.getReviewToken(filePath), remember = true): Promise<ActionResult> {
         filePath = this.canonicalTrackingPath(filePath);
         const context = this.captureKeepGitContext(filePath);
         const signature = token?.keepGitContextSignature ?? context.signature;
         return this.queueRecoveryAction(() => this.queueFileAction(filePath, token,
-            review => this.keepFileReviewed(filePath, review, signature)));
+            review => this.runKeep(review, signature, remember, () => this.keepFileReviewed(filePath, review, signature))));
     }
 
     private async keepFileReviewed(filePath: string, review: ReviewToken, signature: string): Promise<ActionResult> {
@@ -15384,6 +15781,11 @@ export class DiffTracker {
             this.schedulePersistState();
             return this.actionResult(filePath, 'success');
         }
+        return this.refreshAfterKeep(filePath, keepEpoch);
+    }
+
+    /** Publishing a baseline can deliver a newer observation before Keep or its undo returns. */
+    private async refreshAfterKeep(filePath: string, keepEpoch: number): Promise<ActionResult> {
         if (this.keepHasUnverifiedEvidence(filePath)) { return this.actionResult(filePath, 'success', 'Keep saved; newer unverified review remains pending'); }
         const afterKeep = await this.readCurrentFileState(filePath);
         if (!this.isCurrentEpoch(keepEpoch)) { return this.actionResult(filePath, 'success', 'Keep saved before the session changed'); }
@@ -15884,6 +16286,7 @@ export class DiffTracker {
                 this.markFileUnavailable(filePath, 'Baseline cannot be read or decoded');
                 return;
             }
+            if (this.suppressUnsupportedResource(filePath, { kind: 'text', content: diskContent, mode: stat.mode })) { return; }
             if (this.snapshotInitialized && this.mayHaveSuppressedResource(filePath)) {
                 this.recordUnresolvedBaseline(filePath, 'Earlier content was not recorded; explicitly reset the baseline to current disk state before text review');
                 return;
@@ -16876,5 +17279,6 @@ export class DiffTracker {
         this._onDidTrackChanges.dispose();
         this._onDidChangeBaselineState.dispose();
         this._onDidChangeLifecycleState.dispose();
+        this.undoKeepChanged.dispose();
     }
 }

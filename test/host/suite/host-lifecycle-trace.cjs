@@ -19,7 +19,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(canonical(val
 // what bytes the workbench's configuration loader read.
 exports.observeSettingsWrite = (vscode, file, began) => {
     const events = [];
-    let write, watcher, dropped = 0, closed = false;
+    let write, watcher, dropped = 0, closed = false, writeId = 0;
     const fingerprint = settings => digest(keys.map(key => settings[key]));
     const classify = settings => {
         if (keys.every(key => settings[key] === undefined)) { return 'all-unset'; }
@@ -35,10 +35,16 @@ exports.observeSettingsWrite = (vscode, file, began) => {
             return classify(Object.fromEntries(keys.map(key => [key, parsed[`diffTracker.${key}`]])));
         } catch { return 'invalid-json'; }
     };
-    const sample = kind => {
+    const sample = (kind, apiArgs) => {
         if (!write || closed) { return; }
         if (events.length >= 64) { dropped++; return; }
-        const entry = { ms: Math.round((performance.now() - began) * 10) / 10, kind, key: write.key };
+        const entry = { ms: Math.round((performance.now() - began) * 10) / 10, wallMs: Date.now(),
+            writeId: write.id, kind, key: write.key };
+        if (kind === 'api-start' && apiArgs) {
+            const [key, value, target] = apiArgs;
+            entry.requestMatches = key === write.key && target === vscode.ConfigurationTarget.Workspace &&
+                digest(value) === write.value;
+        }
         try {
             const config = vscode.workspace.getConfiguration('diffTracker');
             entry.published = classify(Object.fromEntries(keys.map(key => [key, config.inspect(key).workspaceValue])));
@@ -59,12 +65,17 @@ exports.observeSettingsWrite = (vscode, file, began) => {
         watcher.on('error', () => sample('watch-error'));
     } catch { events.push({ kind: 'watch-error' }); }
     return {
-        begin(key, before, expected) { write = { key, before: fingerprint(before), expected: fingerprint(expected) }; },
+        begin(key, before, expected) {
+            write = { id: ++writeId, key, value: digest(expected[key]),
+                before: fingerprint(before), expected: fingerprint(expected) };
+        },
         sample,
         finish() {
             closed = true;
             watcher?.close();
-            return { events, dropped, workbenchReadObserved: false };
+            // A matching API call is evidence of intent. Neither that match nor
+            // a nearby file event identifies the writer or the workbench read.
+            return { events, dropped, workbenchReadObserved: false, writerIdentified: false };
         }
     };
 };
@@ -127,11 +138,12 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
             fileGap: target ? tracker?.coverageGaps.get(target)?.file?.reasonCode : undefined,
             timer: target ? tracker?.externalChangeTimers.has(target) : undefined };
     };
-    const add = (kind, data = {}) => {
+    const add = (kind, data = {}, apiArgs) => {
         if (disposed) { return; }
-        if (settingsProbe && ['api-start', 'document-will-save', 'document-save', 'configuration',
+        if (settingsProbe && ['api-start', 'document-open', 'document-change', 'document-close',
+            'document-will-save', 'document-save', 'configuration',
             'api-response', 'api-throw', 'api-rejected', 'owned-setting-return', 'first-action-return'].includes(kind)) {
-            settingsProbe.sample(kind);
+            settingsProbe.sample(kind, apiArgs);
         }
         if (entries.length >= limit) { dropped++; return; }
         entries.push({ ms: Math.round((performance.now() - began) * 10) / 10, kind, ...data });
@@ -158,6 +170,11 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
     disposables.push(vscode.workspace.onDidChangeTextDocument(event => {
         if (relative(event.document.uri.fsPath)) { add('document-change', { documents: documents() }); }
     }));
+    if (process.env.DIFF_TRACKER_HOST_TRACE_PUBLICATION === '1') {
+        disposables.push(vscode.workspace.onDidCloseTextDocument(doc => {
+            if (settingsProbe && relative(doc.uri.fsPath)) { add('document-close', { documents: documents() }); }
+        }));
+    }
     disposables.push(vscode.workspace.onWillSaveTextDocument(event => {
         if (relative(event.document.uri.fsPath)) { add('document-will-save', { documents: documents() }); }
     }));
@@ -183,7 +200,7 @@ exports.createHostLifecycleTrace = function(vscode, root, files, limit = 192) {
         observeApi(config, ...args) {
             const [key] = args;
             const id = {}, started = performance.now(); pending.add(id);
-            add('api-start', { key, inspect: inspect(), documents: documents() });
+            add('api-start', { key, inspect: inspect(), documents: documents() }, args);
             let response;
             try { response = config.update(...args); }
             catch (caught) { pending.delete(id); add('api-throw', { key, error: error(caught) }); signal(); throw caught; }

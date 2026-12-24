@@ -12,6 +12,7 @@
 !out/*.js
 !out/utils/*.js
 !webview/diffs-bundle.js
+!webview/currentTextEditor.js
 !webview/watchExcludePanel.js
 !resources/*.svg
 !resources/*.png

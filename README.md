@@ -93,7 +93,7 @@ Code Diff Tracker uses the VS Code display language. Choose Simplified Chinese (
    - Side-by-Side Diff
    - WebView Diff
    - Native Review Snapshot
-6. In WebView Diff, use block-level **Undo/Keep** or file-level **Keep All/Reject All**.
+6. In WebView Diff, use **Previous** and **Next** at the top right to follow the sidebar file order. Use **↑ / ↓** beside a block to move within the file. Navigation leaves files and review decisions untouched. Use **Undo/Keep** for a block or **Keep All/Reject All** for a file.
 7. Use **Revert File** / **Revert Text Changes** for eligible text, or **Acknowledge Read-only Change** for eligible opaque changes.
 8. Stop recording when you no longer want to track changes. Existing pending reviews keep the last captured content, including after reload; later edits, deletions and new files are not added. Keep/Revert still verify the actual file and editor, and refuse stale review without overwriting newer edits or refreshing the stopped snapshot. Start explicitly captures a new baseline and resumes recording.
 
@@ -107,11 +107,17 @@ When stopped, opening Side-by-Side Diff uses a read-only Review Snapshot. Alread
 
 ## Local review comments
 
-1. In a trusted local workspace, select text in a file such as a `.tex` chapter. Right-click **Add Review Comment** or press **Alt+C**. Repeat across files. Adding a comment leaves the source untouched and works with recording stopped.
+1. In a trusted local workspace, select text in a file such as a `.tex` chapter. Right-click **Add Review Comment** or press **Alt+C**. Type below the selection and press **Enter** for a new line. Click **Add Comment** or press **Ctrl+Enter** (**⌘+Enter** on macOS) to save. Click **Cancel** to discard the draft. Adding a comment leaves the source untouched and works with recording stopped.
 2. Open **Code Diff Tracker → Comments**. Select a comment to highlight the passage and read the thread. Use the filter to see **Open**, **Discuss**, **Review**, **Reopened** or **Resolved** comments.
 3. Save the files. To review subsequent edits, check that recording is running and covers those files before giving an agent the task. **Copy Agent Instructions** copies the folder path and IDs of all Open and Reopened threads across files, regardless of the filter. Paste the instructions into an agent that can access that folder. The extension does not call an AI service.
 4. Agent replies appear automatically. Use **Refresh Comments** if needed. **Discuss** means the agent has a question. **Review** means its response is ready. Right-click a comment and choose **Review File Changes** for the file's recorded diff. Reply inline or in the tree to reopen the conversation. **Resolve Comment** and **Reopen Comment** are independent of Keep and Revert.
 5. To permanently remove a thread, right-click it in **Comments** and choose **Delete Comment**, or click the trash icon in its inline header. Confirming deletes the comment and all replies. This cannot be undone. Source files and recorded changes are unaffected. Use **Resolve Comment** to keep the history.
+
+Hover over your own comment or reply and click the pencil to edit it inline. To edit the first message, you can also right-click the thread in **Comments** and choose **Edit Comment**. Click **Save** or press **Ctrl+Enter** to apply the edit, or **Cancel** to restore the original. Finish the current edit before editing another message or replying inline in the same thread. Editing preserves thread status and replies. Agent messages are read-only.
+
+If the selected passage disappears while you edit a comment, the editor stays open with a **Needs location** label. You can still save or cancel the edit. Reattach the thread before starting another edit.
+
+If the conversation changes while you are editing, your draft stays open. Copy it, cancel the edit, then reopen the updated message to reconcile the changes. Retrying the same draft keeps the original version check. All extension hosts share a write lock. External tools must use the reply file because directly replacing the thread JSON bypasses that lock.
 
 The extension looks for the selected text and uses surrounding text to distinguish repeated passages. If the passage was rewritten or cannot be identified, open the comment to read the original and replies, select the new passage in the same file, then right-click the comment and choose **Reattach to Selection**. File renames and mapping comments to individual diff blocks are not supported.
 
@@ -135,9 +141,12 @@ Open **Settings → Tools → Manage Monitoring Scope**, or run **Code Diff Trac
 
 - **Rules** follows ordinary ignore policy. Explicit workspace-relative includes can add ignored paths; explicit exclusions still take precedence.
 - **Whole Workspace** requests all monitorable resources in the workspace, including ordinarily ignored files. Explicit exclusions and safety boundaries still apply; it does not mean every path is safely observable.
+- **Only record reviewable text** filters new resources in both modes. To track binary changes as read-only entries, turn it off before starting a baseline. This leaves text actions unavailable for binary data.
 - Scope expansion requires a trusted workspace and local consent tied to the workspace roots and requested scope. Shared settings do not transfer consent to another machine or extension host. Saving a request alone does not make it effective.
 - Preparation is bounded. Failure, cancellation or capacity limits keep the previous effective scope and pending reviews; an unprepared workspace does not become Ready. Unsupported watcher combinations remain visibly limited or paused.
 - Includes are literal relative paths. New structured excludes use restricted `.gitignore`-style patterns without `!` negation. Use the manager's migration preview for legacy string rules; do not silently rewrite them.
+
+In **Rules**, the default cache list ignores directories named `__pycache__`, `.pytest_cache`, `.mypy_cache` and `.ruff_cache` at any depth. A regular file with one of these names remains eligible. In **Manage Monitoring Scope → Edit cache directories in Settings**, remove individual names or set `diffTracker.ignoredCacheDirectories` to `[]`. Explicit includes can admit individual paths, and explicit exclusions still win. Existing pending reviews are preserved. This list does not apply to **Whole Workspace** or legacy compatibility mode.
 
 Use **Exclude by extension** to check common suffixes or add your own (for example, `.csv` or `.tar.gz`). This edits the draft’s all-root `**/*.extension` rules without changing root-specific rules or other patterns. The same patterns also match folder names and exclude their contents. Use **Save and Apply** to make the changes effective. This is independent of the content-based **Only record reviewable text** setting.
 
@@ -178,13 +187,27 @@ Do not delete individual session JSON files, recovery intents or failure markers
 
 ## Safety and Recovery Behavior
 
+### Edit current text in Webview
+
+While recording in a trusted local workspace, double-click text on the current side of a saved, writable change or choose **Edit current**. In Split, edit on the right while the original stays read-only on the left. In Unified, edit the current text at full width. Deleted rows stay read-only. Line numbers and change highlights update as you type. Use **Preview** to see the full diff and **Resume editing** to return to your selection.
+
+Use **Ctrl+Z** to undo typing in the draft. **Save** or **Ctrl+S** (macOS **⌘S**) saves the target file and keeps the Webview open. You can undo the saved edit in the source editor. Choose **Continue in editor** to open the source and continue editing the draft there, or **Discard draft** to return to review.
+
+Finish or discard the draft before switching files. Drafts live only in the open panel. If the document, review or session changes, copy the draft before discarding it or closing the panel. Deleted files, stopped snapshots, unsupported resources and unverified reviews remain read-only.
+
 ### Optional Native Review
 
 Choose **Native Review** in **Settings → Display → Default open mode**, or set `diffTracker.defaultOpenMode` to `nativeReview` in VS Code settings. Clicking a changed text file then opens a read-only Native Review snapshot. Opaque and unknown resources use the WebView fallback. The default remains `webview`; other review modes remain available.
 
 You can also run **Open Native Review Snapshot** for the active changed file, or **Review Text Changes Natively** for a multi-file view. Both sides are read-only, version-bound snapshots. VS Code 1.80 and hosts without Multi Diff use an explicit file picker and single-file Diff; more than 50 text changes also use this bounded fallback. This limit applies to one Multi Diff view, not the monitoring capacity.
 
-Right-click inside the snapshot's current side to **Keep Reviewed File**, **Revert Reviewed File**, or act on one exactly selected whole block. Partial selections, deleted-line blocks, stale snapshots, and ambiguous editor targets are refused. Use file-level review when a block cannot be mapped safely. Block Revert retains the existing unsaved-buffer behavior; save the real file when required, then open a fresh snapshot.
+Right-click inside the snapshot's current side to **Keep Reviewed File**, **Revert Reviewed File**, or act on one exactly selected whole block. Partial selections, deleted-line blocks, stale snapshots, and ambiguous editor targets are refused. Use file-level review when a block cannot be mapped safely.
+
+**Block Revert** restores a block to its baseline and saves only that file, even with Auto Save off. Press **Ctrl+Z** (macOS **⌘Z**) in the source editor to bring back the previous text. With Auto Save off, save that edit to put it back on disk.
+
+Block Revert refuses to start if format-on-save or code actions could rewrite other lines, or if whitespace or newline settings would change the result. The extension checks the editor and disk again after saving. An extension that modifies text during save can still alter the file. If verification fails, inspect the source, pending review and recovery record before retrying.
+
+**Keep** accepts saved text into the review baseline without rewriting the source. **Undo Last Keep** restores the previous baseline and pending changes for the most recent single file or block in this session. You can also press **Ctrl+Z** (**⌘Z**) in the matching source editor before typing or leaving it. Later typing uses the editor's own Undo. Batch actions and Git-paused reviews do not enable this shortcut. Changes to the session, monitoring scope, accepted baseline or source can invalidate the command.
 
 The separate `diffTracker.nativeQuickDiff` setting remains `false` by default; selecting Native Review does not enable it. Enable it explicitly to use the **Code Diff Tracker Review** gutter provider. Its **Open Native Review Snapshot** menu opens a fresh review; it does not directly apply unversioned Quick Diff hunks. Read-only/unknown resources remain in the existing Changes view.
 
@@ -296,7 +319,10 @@ code --install-extension lengmh.code-diff-tracker
 | `diffTracker.webviewExpandUnchanged` | `false` | Expand all unchanged context lines in a new WebView panel |
 | `diffTracker.openWebviewBeside` | `false` | Open WebView diff in a side editor group instead of the current editor group |
 | `diffTracker.watchExclude` | `[]` | Structured explicit exclusions without `!` negation; legacy string entries retain compatibility until migration |
-| `diffTracker.onlyRecordReviewableText` | `false` | Skip new unsupported resources using safe content classification; optionally retire verified items from the settings sidebar |
+| `diffTracker.ignoredCacheDirectories` | `["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]` | Directory names ignored by default in Rules mode |
+| `diffTracker.onlyRecordReviewableText` | `true` | Record new writable, supported text files that normally open in the text editor |
+| `diffTracker.reviewableTextExtensions` | `[]` | Allow additional text suffixes such as `.svg` in text-only mode |
+| `diffTracker.autoRevealNextChange` | `false` | After a single inline Keep or Revert, reveal the next pending block in this file |
 | `diffTracker.autoOpenNextPendingFile` | `false` | Open the next pending file after successful single-file review, only when the current file has no remaining review |
 | `diffTracker.enableSourceTracking` | `false` | Opt in to experimental source hints for Vibe Coding Only; baseline and coverage warnings remain visible when off |
 | `diffTracker.onlyTrackAutomatedChanges` | `false` | Track external/tagged automation edits while retaining uncertain editor edits for explicit review |
@@ -307,11 +333,15 @@ WebView display defaults are also available under **Settings → Display**: **We
 
 When `diffTracker.openWebviewBeside` is enabled, WebView diff opens in a side editor group. By default it opens in the current editor group.
 
-The Recording settings group also exposes **Only record reviewable text** and **Auto-open next pending file**. Text eligibility uses the existing UTF-8, binary-content and size checks, including extensionless files. When enabling this filter from the Diff Tracker settings sidebar, choose whether to keep existing reviews or stop tracking verified non-reviewable items. Only the approved items and their Undo history are removed; workspace files are not changed. Editing the underlying VS Code setting directly does not remove existing reviews. Dirty editors, read failures and coverage gaps remain unresolved. A previously skipped resource that becomes text requires **Reset Unknown Baseline (Current Disk State)**; disabling the filter does not recreate missed history. A bounded, conservative membership record protects this rule across restart; it may also require a baseline reset for another untracked path. Stop continues to freeze the saved review.
+**Only record reviewable text** is on by default. Explicit settings, recorded baselines and pending reviews survive upgrades. The filter checks `workbench.editorAssociations`, built-in media previews and the default editors registered by extensions for custom files and notebooks. Optional previews do not exclude files. Writable `.tex`, `.bib` and extensionless text are eligible. If VS Code opens SVG files in an image preview, add `.svg` under **Recording → Additional text extensions** to record them as text. The allowance still requires non-binary UTF-8 without a BOM, at most 5 MiB. A `.txt` name cannot make binary data reviewable.
+
+When enabling the filter from the settings sidebar, choose whether to keep existing reviews or stop tracking verified unsupported items. Only the approved reviews and their Undo history are removed. Dirty editors, read failures and coverage gaps remain unresolved. A previously skipped resource needs **Reset Unknown Baseline (Current Disk State)** before review. Changing the allowance cannot recover missed history. A bounded, conservative membership record protects this rule across restart and may require a baseline reset for another untracked path.
 
 Use **Stop Recording This File or Folder** from Explorer or a pending file/folder context menu to exclude that exact path. If it has pending reviews, confirmation lists those reviews **before** any settings or review state changes; Cancel leaves the scope and review unchanged. Confirmation removes only the selected path’s active review, baselines and Undo entries, without modifying workspace files or rebuilding the workspace baseline. A path with no pending review needs no discard dialog. Resolve existing pending scope requests or legacy migration in **Manage Monitoring Scope** first, and close unsaved scope drafts. Concurrent scope/review changes require a fresh confirmation; failure restores the quick action’s own request where it is still current, never overwriting newer user settings. Workspace roots, ambiguous folder names and paths that cannot be represented exactly by the restricted exclusion grammar are refused without changing settings.
 
-Automatic navigation uses a stable path order and the configured default open mode. It wraps to remaining earlier files; when none remain, it leaves the current editor open. Failed, stale, cancelled or paused actions, remaining blocks, batch actions, and user focus changes do not navigate.
+In the source editor, the **↑ Previous / ↓ Next** CodeLens links move to adjacent blocks in the same file. Enable **Recording → Reveal next change in file** to move after a successful block Keep or Revert in the source editor or Inline Diff. The inline document remains read-only. Its CodeLens actions apply to the reviewed source file. Navigation uses the refreshed line positions and wraps to the first pending block when needed. Webview block navigation stays manual.
+
+The separate **Auto-open next pending file** option applies when a single-file action clears the last pending review in that file. It uses stable path order and the configured open mode, wrapping to earlier files if necessary. Failed, stale, cancelled, paused and batch actions do not navigate. Switching editors cancels a pending jump.
 
 When `diffTracker.onlyTrackAutomatedChanges` is enabled:
 

@@ -89,8 +89,11 @@ that immutable package's shutdown. Running 0.7.2 on VS Code 1.151.1 can leave
 No exit assertion is skipped. The actual V3 session from 1.148.0 is read by the
 candidate on current Stable using the same workspace profile.
 
-1. Candidate first install: capture text/opaque baselines, externally edit both,
-   and verify rendered pending reviews and the public text review/provider.
+1. Candidate first install: verify that **Only record reviewable text** defaults
+   to on. This profile explicitly turns it off to capture text and opaque
+   baselines, externally edit both, and verify rendered pending reviews and
+   the public text review/provider. The upgrade profile leaves the filter
+   unconfigured and checks that the candidate uses the default.
 2. Candidate recording recovery: restore pending text/opaque state, reconcile an
    offline text edit, observe a new external edit through production watchers,
    then stop through the public command and wait for persistence.

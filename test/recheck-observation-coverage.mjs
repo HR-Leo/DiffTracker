@@ -8,7 +8,251 @@ export function registerRecheckObservationCoverage(h, fixture) {
     const ownerFor = directory => [...nativeDirectoryWatchers].reverse().find(owner =>
         owner.active && path.resolve(String(owner.directory)) === directory);
     const savedState = tracker => JSON.parse(fs.readFileSync(path.join(tracker.storageUri.fsPath, 'session-state.json'), 'utf8'));
+    const caches = ['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'];
+    for (const pending of [false, true]) {
+        test(`ISSUE-71 cache contraction and reload preserve only pending reviews (pending=${pending})`, () => fixture(async context => {
+            let { tracker } = context;
+            const cache = path.join(context.dir, '__pycache__');
+            const target = path.join(cache, 'module.txt');
+            fs.mkdirSync(cache);
+            fs.writeFileSync(target, 'captured\n');
+            setVsCodeExcludes({ ignoredCacheDirectories: [] });
+            await tracker.refreshIgnoreMatchers();
+            tracker.recordScannedBaseline(target, await tracker.readFileSnapshot(Uri.file(target)), 'workspace');
+            if (pending) {
+                fs.writeFileSync(target, 'reviewed\n');
+                await tracker.readFileAndUpdate(target, Uri.file(target));
+            }
+            setVsCodeExcludes({});
+            fireConfigurationChanged('diffTracker.ignoredCacheDirectories');
+            await tracker.ignoreRefreshPromise;
+            if (pending) {
+                const token = tracker.getReviewToken(target);
+                const block = tracker.getChangeBlocks(target)[0];
+                assert.equal((await tracker.keepBlock(target, block.blockId, token)).status, 'success');
+                assert.equal(tracker.getOriginalContent(target), undefined, 'completed retained review releases its baseline');
+                assert.equal(tracker.isPathIgnored(Uri.file(target)), true);
+                const undone = await tracker.undoLastKeep();
+                assert.equal(undone?.status, 'success', undone?.reason);
+                assert.deepEqual(tracker.getReviewToken(target), token);
+                assert.equal(tracker.retainedReviewPaths.has(target), true);
+                assert.equal(fs.readFileSync(target, 'utf8'), 'reviewed\n');
+            } else {
+                assert.equal(tracker.getOriginalContent(target), undefined, 'clean paths leave the session immediately');
+                fs.writeFileSync(target, 'ignored update\n');
+            }
+            assert.equal(await tracker.flushPendingPersistence(), true);
+            const storage = tracker.storageUri;
+            await tracker.dispose();
+            tracker = new h.DiffTracker(storage); h.setTracker(tracker);
+            assert.equal(await tracker.restorePersistedState(), 'restored');
+            assert.equal(tracker.getOriginalContent(target), pending ? 'captured\n' : undefined);
+            assert.equal(tracker.getTrackedChange(target)?.currentContent, pending ? 'reviewed\n' : undefined);
+        }, 'rules'));
+    }
+    for (const outcome of ['commit', 'rollback']) {
+        test(`ISSUE-71 cache refresh during Keep preserves the pending review on ${outcome}`, () => fixture(async ({ tracker, dir }) => {
+            const target = path.join(dir, '__pycache__', 'pending.txt');
+            const uri = Uri.file(target);
+            fs.mkdirSync(path.dirname(target));
+            setVsCodeExcludes({ ignoredCacheDirectories: [] });
+            await tracker.refreshIgnoreMatchers();
+            fs.writeFileSync(target, 'before\n');
+            tracker.recordScannedBaseline(target, await tracker.readFileSnapshot(uri), 'workspace');
+            fs.writeFileSync(target, 'pending\n');
+            await tracker.readFileAndUpdate(target, uri);
+            setVsCodeExcludes({});
+            await tracker.refreshIgnoreMatchers();
+            assert.ok(tracker.retainedReviewPaths.has(target));
+            assert.equal(await tracker.flushPendingPersistence(), true);
+            const token = tracker.getReviewToken(target);
+            const staging = path.join(tracker.storageUri.fsPath, 'session-state.tmp.json');
+            const gate = h.pause(staging, 'write');
+            const keeping = tracker.keepAllChangesInFile(target, token);
+            await gate.entered;
+            try {
+                // A refresh already enumerating retained paths may read this
+                // one while its candidate baseline is still being published.
+                await tracker.readFileAndUpdate(target, uri);
+                if (outcome === 'rollback') {
+                    h.faults.set(staging, { rename: Object.assign(new Error('Cannot save'), { code: 'EACCES' }) });
+                }
+            } finally { gate.release(); }
+            let kept;
+            try { kept = await keeping; } finally { h.faults.delete(staging); }
+            if (outcome === 'commit') {
+                assert.equal(kept.status, 'success', kept.reason);
+                assert.equal(tracker.getTrackedChange(target), undefined, 'Keep must not create an unknown review');
+                assert.equal(tracker.getOriginalContent(target), undefined);
+                assert.equal(tracker.isPathIgnored(uri), true);
+                const restored = await tracker.undoLastKeep();
+                assert.equal(restored?.status, 'success', restored?.reason);
+            } else {
+                assert.equal(kept.status, 'failed');
+                assert.equal(tracker.getUndoKeepTarget(), undefined);
+            }
+            assert.equal(tracker.getOriginalContent(target), 'before\n');
+            assert.deepEqual(tracker.getReviewToken(target), token);
+            assert.ok(tracker.retainedReviewPaths.has(target));
+            assert.equal(fs.readFileSync(target, 'utf8'), 'pending\n');
+        }, 'rules'));
+    }
+    test('ISSUE-100 committed explicit exclusion retires Keep undo even after re-inclusion', () => fixture(async ({ tracker, dir, scope }) => {
+        const target = path.join(dir, 'reinclude.txt');
+        await tracker.refreshIgnoreMatchers();
+        fs.writeFileSync(target, 'before');
+        tracker.recordScannedBaseline(target, await tracker.readFileSnapshot(Uri.file(target)), 'workspace');
+        fs.writeFileSync(target, 'after');
+        await tracker.readFileAndUpdate(target, Uri.file(target));
+        assert.equal((await tracker.keepAllChangesInFile(target)).status, 'success');
+        assert.equal(tracker.getUndoKeepTarget(), target);
+        const exclusion = validateAndCanonicalizeScope({
+            mode: 'rules', includes: [], excludes: [{ scope: 'all', pattern: '/reinclude.txt' }]
+        }, tracker.currentWorkspaceRootIdentities());
+        assert.ok(exclusion.ok);
+        assert.equal((await tracker.applyConfiguredMonitoringScope(exclusion.scope)).status, 'applied');
+        assert.equal(tracker.getOriginalContent(target), undefined);
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        assert.equal((await tracker.applyConfiguredMonitoringScope(scope)).status, 'applied');
+        assert.equal(await tracker.undoLastKeep(), undefined);
+        assert.equal(tracker.getTrackedChange(target), undefined);
+        assert.equal(fs.readFileSync(target, 'utf8'), 'after');
+    }, 'rules'));
+    for (const event of ['save failure', 'new bytes', 'new policy']) {
+        test(`ISSUE-71 retained Keep undo refuses ${event} without reactivating a released path`, () => fixture(async ({ tracker, dir }) => {
+            const target = path.join(dir, '.ruff_cache', 'record.txt');
+            fs.mkdirSync(path.dirname(target));
+            setVsCodeExcludes({ ignoredCacheDirectories: [] });
+            await tracker.refreshIgnoreMatchers();
+            fs.writeFileSync(target, 'before');
+            tracker.recordScannedBaseline(target, await tracker.readFileSnapshot(Uri.file(target)), 'workspace');
+            fs.writeFileSync(target, 'pending');
+            await tracker.readFileAndUpdate(target, Uri.file(target));
+            setVsCodeExcludes({});
+            await tracker.refreshIgnoreMatchers();
+            assert.equal((await tracker.keepAllChangesInFile(target)).status, 'success');
+            assert.equal(tracker.getUndoKeepTarget(), target);
+            assert.equal(tracker.getOriginalContent(target), undefined);
+            assert.equal(await tracker.flushPendingPersistence(), true);
+            if (event === 'save failure') {
+                h.faults.set(path.join(tracker.storageUri.fsPath, 'session-state.tmp.json'), {
+                    write: Object.assign(new Error('Cannot save'), { code: 'EACCES' })
+                });
+            } else if (event === 'new bytes') {
+                fs.writeFileSync(target, 'later');
+            } else {
+                setVsCodeExcludes({ ignoredCacheDirectories: ['.ruff_cache'] });
+                await tracker.refreshIgnoreMatchers();
+            }
+            try {
+                const result = await tracker.undoLastKeep();
+                assert.notEqual(result?.status, 'success');
+                assert.equal(tracker.getOriginalContent(target), undefined);
+                assert.equal(tracker.getTrackedChange(target), undefined);
+                assert.equal(tracker.retainedReviewPaths.has(target), false);
+                assert.equal(tracker.isPathIgnored(Uri.file(target)), true);
+                assert.equal(fs.readFileSync(target, 'utf8'), event === 'new bytes' ? 'later' : 'pending');
+                assert.ok(!savedState(tracker).fileSnapshots.some(([p]) => p === target));
+            } finally { h.faults.clear(); }
+        }, 'rules'));
+    }
+    test('ISSUE-71 Rules defaults ignore only named cache directories at any depth', () => fixture(async ({ tracker, dir }) => {
+        const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8')).contributes.configuration.properties;
+        assert.deepEqual(manifest['diffTracker.ignoredCacheDirectories'].default, caches);
+        assert.deepEqual(manifest['diffTracker.watchExclude'].default, []);
+        await tracker.refreshIgnoreMatchers();
+        for (const name of caches) {
+            assert.equal(tracker.isPathIgnored(Uri.file(path.join(dir, name))), false, 'a regular file is not a directory');
+            for (const parent of [dir, path.join(dir, 'src', 'module')]) {
+                const cache = path.join(parent, name);
+                fs.mkdirSync(cache, {recursive:true});
+                const entry = path.join(cache, 'generated.txt');
+                fs.writeFileSync(entry, 'generated text');
+                assert.equal(tracker.isPathIgnored(Uri.file(cache), true), true, cache);
+                assert.equal(tracker.testIgnorePath(entry).ignored, true);
+                await tracker.onExternalFileCreated(Uri.file(entry));
+                await tracker.readFileAndUpdate(entry, Uri.file(entry));
+                assert.equal(tracker.getTrackedChange(entry), undefined);
+                assert.equal(tracker.getOriginalContent(entry), undefined);
+            }
+        }
+        for (const name of ['cache', '.cache', 'docs', 'pycache', '__pycache__-manual', 'notes.pyc']) {
+            assert.equal(tracker.isPathIgnored(Uri.file(path.join(dir, name, 'user.txt'))), false, name);
+        }
+    }, 'rules'));
+    for (const mode of ['include-file', 'include-directory', 'explicit-exclude', 'disabled', 'partial', 'wholeWorkspace']) {
+        test(`ISSUE-71 cache policy respects ${mode}`, () => fixture(async ({ tracker, dir }) => {
+            const cache = path.join(dir, 'src', '__pycache__');
+            fs.mkdirSync(cache, { recursive: true });
+            const entry = path.join(cache, 'manual.txt'), other = path.join(cache, 'other.txt');
+            const includes = mode.startsWith('include') || mode === 'explicit-exclude'
+                ? [{scope:'all', path:mode === 'include-file' ? 'src/__pycache__/manual.txt' : 'src/__pycache__'}] : [];
+            const excludes = mode === 'explicit-exclude' ? [{scope:'all',pattern:'/src/__pycache__/manual.txt'}] : [];
+            const request = validateAndCanonicalizeScope({
+                mode:mode === 'wholeWorkspace' ? 'wholeWorkspace' : 'rules', includes, excludes
+            }, tracker.currentWorkspaceRootIdentities());
+            assert.ok(request.ok, JSON.stringify(request.errors));
+            tracker.effectiveMonitoringScope = { kind: 'configured', ...request.scope };
+            if (mode === 'disabled') { setVsCodeExcludes({ ignoredCacheDirectories: [] }); }
+            if (mode === 'partial') { setVsCodeExcludes({ ignoredCacheDirectories: ['.pytest_cache'] }); }
+            await tracker.refreshIgnoreMatchers();
+            assert.equal(tracker.testIgnorePath(entry).ignored, mode === 'explicit-exclude');
+            assert.equal(tracker.testIgnorePath(other).ignored, mode === 'include-file');
+            if (mode === 'partial') { assert.equal(tracker.testIgnorePath('.pytest_cache/file.txt').ignored, true); }
+            if (mode === 'wholeWorkspace') {
+                const fingerprint = tracker.getPolicyFingerprint();
+                setVsCodeExcludes({ ignoredCacheDirectories: [] });
+                fireConfigurationChanged('diffTracker.ignoredCacheDirectories');
+                await tracker.refreshIgnoreMatchers();
+                assert.equal(tracker.getPolicyFingerprint(), fingerprint);
+            }
+            fs.writeFileSync(entry, 'manual');
+            await tracker.onExternalFileCreated(Uri.file(entry));
+            assert.equal(tracker.getTrackedChange(entry)?.reviewKind, mode === 'explicit-exclude' ? undefined : 'text');
+        }, 'rules'));
+    }
+    for (const timing of ['live', 'reload', 'stopped']) {
+        test(`ISSUE-71 cache default preserves existing review on ${timing} without admitting siblings`, () => fixture(async context => {
+            let {tracker} = context;
+            const cache = path.join(context.dir, '__pycache__'), old = path.join(cache, 'old.txt');
+            const fresh = path.join(cache, 'new.txt');
+            fs.mkdirSync(cache);
+            setVsCodeExcludes({ ignoredCacheDirectories: [] });
+            await tracker.refreshIgnoreMatchers();
+            fs.writeFileSync(old, 'before');
+            tracker.recordScannedBaseline(old, await tracker.readFileSnapshot(Uri.file(old)), 'workspace');
+            fs.writeFileSync(old, 'pending');
+            await tracker.readFileAndUpdate(old, Uri.file(old));
+            assert.equal(tracker.getTrackedChange(old)?.currentContent, 'pending');
+            if (timing === 'stopped') { tracker.stopRecording(); }
+            const storage = tracker.storageUri;
+            if (timing === 'live') {
+                setVsCodeExcludes({});
+                fireConfigurationChanged('diffTracker.ignoredCacheDirectories');
+                await tracker.ignoreRefreshPromise;
+                assert.equal(tracker.isPathIgnored(Uri.file(fresh)), true);
+                assert.equal(tracker.getTrackedChange(old)?.currentContent, 'pending');
+            }
+            assert.equal(await tracker.flushPendingPersistence(), true);
+            await tracker.dispose();
+            setVsCodeExcludes({});
+            if (timing === 'stopped') { fs.writeFileSync(old, 'changed after Stop'); }
+            fs.writeFileSync(fresh, 'new cache entry');
+            tracker = new h.DiffTracker(storage); h.setTracker(tracker);
+            assert.equal(await tracker.restorePersistedState(), 'restored');
+            assert.equal(tracker.getOriginalContent(old), 'before');
+            assert.equal(tracker.getTrackedChange(old)?.currentContent, 'pending');
+            assert.equal(tracker.getTrackedChange(fresh), undefined);
+            assert.equal(tracker.isPathIgnored(Uri.file(fresh)), true);
+            if (timing !== 'stopped') {
+                assert.equal((await tracker.keepAllChangesInFile(old)).status, 'success');
+                assert.equal(tracker.isPathIgnored(Uri.file(old)), true);
+            }
+        }, 'rules'));
+    }
     test('RECHECK ignored directory gap sleeps across reload and wakes on policy removal', () => fixture(async context => {
+        // Isolate the repository's .gitignore policy, including its removal.
+        setVsCodeExcludes({ ignoredCacheDirectories: [] });
         let {tracker} = context;
         const {dir, scope} = context;
         const parent = path.join(dir, 'scripts');

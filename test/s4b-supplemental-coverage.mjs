@@ -21,17 +21,20 @@ function activeNativeWatcher(nativeDirectoryWatchers, directory) {
     );
 }
 
-async function settle(tracker) {
-    await delay(220);
-    if (typeof tracker.drainDeferredScopeApplyEvents === 'function') {
-        await tracker.drainDeferredScopeApplyEvents(tracker.sessionEpoch);
-    }
-    await delay(20);
-}
-
 export function registerS4BSupplementalCoverage(h, fixture) {
     const {test, Uri, DiffTracker, file, getTracker, setTracker, setVsCodeExcludes, nativeDirectoryWatchers,
         fireConfigurationChanged} = h;
+
+    async function settle(tracker) {
+        await delay(220);
+        // Draining starts a scope preflight, which invalidates a running
+        // directory observation. Let the real watcher job finish first.
+        await h.waitUntil(() => tracker.directoryObservations.size === 0, 5000);
+        if (typeof tracker.drainDeferredScopeApplyEvents === 'function') {
+            await tracker.drainDeferredScopeApplyEvents(tracker.sessionEpoch);
+        }
+        await delay(20);
+    }
 
     test('Issue #39 deleted target without reconstruction coverage retires after committed exclusion and keeps review evidence', () => fixture(async ({tracker,dir,scope}) => {
         const blind = path.join(dir, '.aws');
@@ -806,6 +809,16 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         assert.equal((await tracker.applyConfiguredMonitoringScope(scope, false, () => true)).status, 'applied');
         h.setListedFiles([Uri.file(target)]);
         return {blind, child, target, scope};
+    }
+
+    function pauseFilePublication(tracker, filePath) {
+        // The directory gap may reach storage first on a slow filesystem.
+        // Only the write containing this creation holds its Ready publication.
+        const staging = path.join(tracker.storageUri.fsPath, 'session-state.tmp.json');
+        return h.pause(staging, 'write', bytes => {
+            const candidate = JSON.parse(Buffer.from(bytes).toString('utf8'));
+            return candidate.fileSnapshots.some(([target]) => target === filePath);
+        });
     }
 
     for(const move of [false,true]) for(const retainedUnknown of [false,true])
@@ -1595,7 +1608,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         const child = path.join(blind,'publication-overlap'); fs.mkdirSync(child);
         const target = path.join(child,'tracked.txt'); fs.writeFileSync(target,'unproven moved contents');
         const unrelated = path.join(dir,'independent.txt'); fs.writeFileSync(unrelated,'new independent file');
-        const publication = h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+        const publication = pauseFilePublication(tracker, unrelated);
         const opendir = fs.promises.opendir;
         let entered,release;
         const directoryEntered = new Promise(resolve=>{entered=resolve;});
@@ -1668,7 +1681,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
                     await h.waitUntil(()=>[...tracker.directoryObservations.values()].some(job=>job.directory===blind));
                 }
                 const unrelated = path.join(dir,`independent-${index}.txt`);fs.writeFileSync(unrelated,'independent file');
-                publication=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+                publication=pauseFilePublication(tracker, unrelated);
                 created=tracker.onExternalFileCreated(Uri.file(unrelated));await publication.entered;
                 gates[index].release();await delay(30);
                 publication.release();await created;
@@ -1704,11 +1717,11 @@ export function registerS4BSupplementalCoverage(h, fixture) {
             tracker.dispatchExternalEvent(Uri.file(blind),'change',tracker.sessionEpoch);
             await h.waitUntil(()=>[...tracker.directoryObservations.values()].some(job=>job.directory===blind));
             const a=path.join(dir,'first.txt');fs.writeFileSync(a,'first independent file');
-            first=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+            first=pauseFilePublication(tracker, a);
             createdFirst=tracker.onExternalFileCreated(Uri.file(a));await first.entered;
             release();await delay(20);
             const b=path.join(dir,'second.txt');fs.writeFileSync(b,'second independent file');
-            second=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+            second=pauseFilePublication(tracker, b);
             createdSecond=tracker.onExternalFileCreated(Uri.file(b));
             await h.waitUntil(()=>tracker.runtimeBaselinePublications.size===2);
             first.release();await second.entered;await delay(20);second.release();
@@ -1758,7 +1771,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
             await h.waitUntil(()=>[...tracker.directoryObservations.values()].some(job=>job.directory===blind));
             preparation.release();await h.waitUntil(()=>heldProof);
             const other=path.join(dir,'independent.txt');fs.writeFileSync(other,'independent creation');
-            publication=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+            publication=pauseFilePublication(tracker, other);
             created=tracker.onExternalFileCreated(Uri.file(other));await publication.entered;
             proof.release();await finished.entered;publication.release();await created;
             await settle(tracker);await h.waitUntil(()=>tracker.directoryObservations.size===0);
@@ -1796,8 +1809,13 @@ export function registerS4BSupplementalCoverage(h, fixture) {
                         // Deliver a real creation at the production await's
                         // return boundary; hold its actual durable Ready write.
                         const added=path.join(dir,`independent-${introduced++}.txt`);fs.writeFileSync(added,'independent creation');
-                        pending=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');gates.push(pending);
-                        created.push(this.onExternalFileCreated(Uri.file(added)));await pending.entered;
+                        pending=pauseFilePublication(tracker, added);
+                        gates.push(pending);
+                        const publication = this.onExternalFileCreated(Uri.file(added));
+                        created.push(publication);
+                        await Promise.race([pending.entered, publication.then(() => {
+                            throw new Error('Independent creation ended before its Ready publication');
+                        })]);
                         if(scenario==='stop'){this.stopRecording();}
                         if(scenario==='save-failure'){
                             h.faults.set(path.join(this.storageUri.fsPath,'session-state.json'),{copy:Object.assign(new Error('synthetic Ready write failure'),{code:'NoPermissions'})});
@@ -1878,7 +1896,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         let publication,created;
         try {
             activeNativeWatcher(nativeDirectoryWatchers,blind).listener('rename','preparation-budget');await entered;
-            publication=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+            publication=pauseFilePublication(tracker, unrelated);
             created=tracker.onExternalFileCreated(Uri.file(unrelated));await publication.entered;
             release();await delay(20);
             activeNativeWatcher(nativeDirectoryWatchers,blind).listener('change','preparation-budget');
@@ -1909,7 +1927,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         try {
             tracker.dispatchExternalEvent(Uri.file(child),'create',tracker.sessionEpoch);
             await entered;
-            publication=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+            publication=pauseFilePublication(tracker, unrelated);
             created=tracker.onExternalFileCreated(Uri.file(unrelated));await publication.entered;
             release();await delay(20);
             fs.renameSync(child,moved);fs.mkdirSync(child);fs.writeFileSync(target,'replacement incarnation');
@@ -1942,7 +1960,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         try {
             activeNativeWatcher(nativeDirectoryWatchers,blind).listener('rename','preparation-guard');
             await entered;
-            publication=h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+            publication=pauseFilePublication(tracker, unrelated);
             created=tracker.onExternalFileCreated(Uri.file(unrelated));await publication.entered;
             release();await delay(20);
             if(interruption==='stop'){tracker.stopRecording();}
@@ -1971,7 +1989,7 @@ export function registerS4BSupplementalCoverage(h, fixture) {
         const child = path.join(blind,'publication-guard');fs.mkdirSync(child);
         const target = path.join(child,'tracked.txt');fs.writeFileSync(target,'unproven contents');
         const unrelated = path.join(dir,'independent.txt');fs.writeFileSync(unrelated,'independent file');
-        const publication = h.pause(path.join(tracker.storageUri.fsPath,'session-state.tmp.json'),'write');
+        const publication = pauseFilePublication(tracker, unrelated);
         const copy = h.vscode.workspace.fs.copy;
         const created = tracker.onExternalFileCreated(Uri.file(unrelated));
         try {

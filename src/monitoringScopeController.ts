@@ -175,6 +175,9 @@ export class MonitoringScopeController implements vscode.Disposable {
             ) {
                 this.reconcileRequestedScope();
                 this._onDidChangeStatus.fire();
+            } else if (event.affectsConfiguration('diffTracker.ignoredCacheDirectories')) {
+                // Ordinary ignore settings do not replace the scope editor draft.
+                this._onDidChangeStatus.fire();
             }
         }));
     }

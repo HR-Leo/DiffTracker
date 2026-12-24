@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import reviewableTextHost from './suite/reviewable-text.test.cjs';
 
 const selected = process.argv[2];
 if (!['scope-settings', 'workspace-edit', 'deleted-coverage', 'lifecycle-diagnostics', 'restore-recreate', 'reviewable-text'].includes(selected)) {
@@ -12,6 +13,7 @@ if (!['scope-settings', 'workspace-edit', 'deleted-coverage', 'lifecycle-diagnos
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'difftracker-host-isolation-'));
 const workspace = path.join(temporary, 'workspace');
+if (selected === 'reviewable-text') { reviewableTextHost.seedWorkspace(workspace); }
 fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true });
 fs.writeFileSync(path.join(workspace, 'ProbeName'), 'synthetic before-image');
 fs.writeFileSync(path.join(workspace, 'watched.txt'), 'baseline\n');

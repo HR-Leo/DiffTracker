@@ -35,6 +35,7 @@ module.exports = async function nativeReviewCheckpoint() {
     const config = vscode.workspace.getConfiguration('diffTracker');
     const previousOpenMode = config.inspect('defaultOpenMode')?.workspaceValue;
     const previousQuickDiff = config.inspect('nativeQuickDiff')?.workspaceValue;
+    const previousReveal = config.inspect('autoRevealNextChange')?.workspaceValue;
     const until = async (description, predicate, timeout = 10_000) => {
         const end = Math.min(deadline, Date.now() + timeout);
         while (Date.now() < end) {
@@ -154,6 +155,160 @@ module.exports = async function nativeReviewCheckpoint() {
         const firstA = await review(A, CURRENT_A), firstB = await review(B, CURRENT_B);
         await vscode.commands.executeCommand('diffTracker.openDiffDefault', uri(A));
         await until('default Webview tab', () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputWebview);
+        // Drive the real panel's message boundary. The DOM contract is checked
+        // separately, while edits, save, focus and Ctrl+Z run in this Host.
+        const { WebviewDiffPanel } = require('../../../out/webviewDiffPanel.js');
+        const panel = WebviewDiffPanel.currentPanel;
+        const files = () => vscode.workspace.getConfiguration('files', uri(A));
+        const trim = files().inspect('trimTrailingWhitespace')?.workspaceValue;
+        const sourceA = await vscode.workspace.openTextDocument(uri(A));
+        const trailing = CURRENT_A.replace('beta value=NEW', 'beta value=NEW   ');
+        const replaceA = async text => {
+            const edit = new vscode.WorkspaceEdit();
+            edit.replace(uri(A), new vscode.Range(sourceA.positionAt(0), sourceA.positionAt(sourceA.getText().length)), text);
+            assert.equal(await vscode.workspace.applyEdit(edit), true);
+            await saveRealDocument(A, text);
+            return review(A, text);
+        };
+        const spaced = await replaceA(trailing);
+        try {
+            await files().update('trimTrailingWhitespace', true, vscode.ConfigurationTarget.Workspace);
+            assert.equal(files().get('trimTrailingWhitespace'), true);
+            const blocks = panel.diffTracker.getChangeBlocks(uri(A).fsPath);
+            assert.equal(blocks.length, 2);
+            const refused = await panel.diffTracker.revertBlock(uri(A).fsPath, blocks[0].blockId, spaced.token);
+            assert.equal(refused.status, 'conflict');
+            assert.equal(read(A), trailing, 'the other block must retain all trailing spaces');
+            assert.equal(sourceA.getText(), trailing);
+            assert.equal(sourceA.isDirty, false);
+            assert.deepEqual((await review(A, trailing)).token, spaced.token);
+            assert.equal(read(B), CURRENT_B);
+        } finally {
+            await files().update('trimTrailingWhitespace', trim, vscode.ConfigurationTarget.Workspace);
+        }
+        assert.deepEqual((await replaceA(CURRENT_A)).token, firstA.token);
+        console.log('PASS HOST-NATIVE block Revert refuses save settings that would trim another block');
+
+        const target = { filePath: uri(A).fsPath, viewGeneration: panel.viewGeneration, reviewToken: firstA.token };
+        await panel.handleMessage({ ...target, command: 'beginEdit', requestId: 'editable-A' });
+        assert.equal(panel.currentEdit?.id, 'editable-A');
+        const working = panel.currentEdit.draft.document;
+        const updated = CURRENT_A.replace('alpha value=NEW', 'alpha value=edited');
+        const originalEdit = panel.diffTracker.applyCurrentTextEdit;
+        let editResult;
+        const beforeTabs = vscode.window.tabGroups.all.flatMap(group => group.tabs);
+        const opened = [];
+        const observedTabs = vscode.window.tabGroups.onDidChangeTabs(event => {
+            for (const tab of event.opened) {
+                opened.push({ label: tab.label, active: tab.isActive, dirty: tab.isDirty,
+                    source: tab.input instanceof vscode.TabInputText && tab.input.uri.fsPath === working.uri.fsPath });
+            }
+        });
+        const saves = [];
+        const observedSaves = vscode.workspace.onWillSaveTextDocument(event => saves.push(event.document.uri.fsPath));
+        assert.ok(!vscode.window.visibleTextEditors.some(editor => editor.document === working));
+        panel.diffTracker.applyCurrentTextEdit = async function(...args) {
+            editResult = await originalEdit.apply(this, args);
+            return editResult;
+        };
+        try {
+            await panel.handleMessage({ ...target, command: 'applyEdit', editId: 'editable-A',
+                requestId: 'save-A', text: updated, save: true });
+        } finally {
+            observedTabs.dispose();
+            observedSaves.dispose();
+            delete panel.diffTracker.applyCurrentTextEdit;
+        }
+        assert.equal(editResult?.status, 'success', editResult?.reason);
+        assert.deepEqual(opened, [], `Unexpected tabs during Webview Save: ${JSON.stringify(opened)}`);
+        assert.deepEqual(vscode.window.tabGroups.all.flatMap(group => group.tabs), beforeTabs);
+        assert.deepEqual(saves, [working.uri.fsPath], 'run save participants exactly once, on the edited file');
+        assert.equal(panel.currentEdit?.id, undefined);
+        assert.equal(working.isDirty, false);
+        assert.equal(read(A), updated);
+        assert.equal(await original(A), BASE_A);
+        await review(A, updated);
+        // 1.80 can finish focusing the initializing Webview iframe after
+        // showTextDocument. Close that tab before testing the source editor.
+        assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputWebview);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        await vscode.window.showTextDocument(working, { preview: false });
+        await ui('undo-in-editor');
+        await until('native Undo after Webview Save', () => working.getText() === CURRENT_A && working.isDirty);
+        assert.equal(read(A), updated);
+        await saveRealDocument(A, CURRENT_A);
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        assert.equal(read(B), CURRENT_B);
+        console.log('PASS HOST-NATIVE Webview Save edits only the working document and is undoable with Ctrl+Z');
+        const readonly = 'workbench.action.files.setActiveEditorReadonlyInSession';
+        const resetReadonly = 'workbench.action.files.resetActiveEditorReadonlyInSession';
+        const commands = await vscode.commands.getCommands(true);
+        if (commands.includes(readonly) && commands.includes(resetReadonly)) {
+            await vscode.commands.executeCommand(readonly);
+            try {
+                const version = working.version;
+                await vscode.commands.executeCommand('diffTracker.openDiffDefault', uri(A));
+                await until('session-readonly source behind the Webview', () =>
+                    vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputWebview);
+                const current = WebviewDiffPanel.currentPanel;
+                const selected = { ...target, viewGeneration: current.viewGeneration };
+                await current.handleMessage({ ...selected, command: 'beginEdit', requestId: 'readonly-A' });
+                if (current.currentEdit) {
+                    for (const save of [false, true]) {
+                        await current.handleMessage({ ...selected, command: 'applyEdit', editId: 'readonly-A',
+                            requestId: `readonly-apply-${save}`, text: updated, save });
+                        assert.equal(current.currentEdit?.id, 'readonly-A', 'the rejected draft stays available');
+                        assert.equal(working.getText(), CURRENT_A);
+                        assert.equal(working.version, version);
+                        assert.equal(working.isDirty, false);
+                        assert.equal(read(A), CURRENT_A);
+                    }
+                    await current.handleMessage({ ...selected, command: 'cancelEdit', editId: 'readonly-A' });
+                }
+                assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+                console.log('PASS HOST-NATIVE session-readonly source resists Webview Apply and Save');
+            } finally {
+                await vscode.window.showTextDocument(working, { preview: false });
+                await vscode.commands.executeCommand(resetReadonly);
+            }
+        }
+        const executeFirstLens = async (editor, command) => {
+            const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', editor.document.uri, 50);
+            const matching = lenses.filter(lens => lens.command?.command === `diffTracker.${command}`);
+            assert.equal(matching.length, 2, JSON.stringify(lenses.map(lens => lens.command?.command)));
+            const lens = matching[0].command;
+            const result = await vscode.commands.executeCommand(lens.command, ...lens.arguments);
+            assert.equal(result?.status, 'success', result?.reason);
+        };
+        const sourceEditor = vscode.window.activeTextEditor;
+        assert.equal(sourceEditor.document, working);
+        assert.equal(config.get('autoRevealNextChange'), false);
+        sourceEditor.selection = new vscode.Selection(0, 0, 0, 0);
+        await executeFirstLens(sourceEditor, 'keepBlock');
+        assert.equal(sourceEditor.selection.active.line, 0, 'auto navigation defaults off');
+        assert.equal((await vscode.commands.executeCommand('diffTracker.undoLastKeep')).status, 'success');
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        await config.update('autoRevealNextChange', true, vscode.ConfigurationTarget.Workspace);
+        await executeFirstLens(sourceEditor, 'revertBlock');
+        assert.equal(vscode.window.activeTextEditor, sourceEditor);
+        await until('source CodeLens jumps to next block', () => sourceEditor.selection.active.line === 3);
+        assert.equal(read(A), CURRENT_A.replace('alpha value=NEW', 'alpha value=old'));
+        assert.equal((await vscode.commands.executeCommand('diffTracker._testUndoLastRevert')).succeeded, 1);
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        await vscode.commands.executeCommand('diffTracker.showInlineDiff', uri(A).fsPath);
+        const inline = vscode.window.activeTextEditor;
+        assert.equal(inline.document.uri.scheme, 'diff-tracker-inline');
+        await executeFirstLens(inline, 'keepBlock');
+        await until('refreshed virtual CodeLens jumps to the beta deletion row', () =>
+            inline.selection.active.line === 3 && inline.document.lineAt(3).text === 'beta value=old');
+        assert.equal(vscode.window.activeTextEditor, inline);
+        assert.equal(inline.document.isDirty, false);
+        assert.equal(read(A), CURRENT_A);
+        assert.equal(await original(A), KEPT_A);
+        assert.equal((await vscode.commands.executeCommand('diffTracker.undoLastKeep')).status, 'success');
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        await config.update('autoRevealNextChange', previousReveal, vscode.ConfigurationTarget.Workspace);
+        console.log('PASS HOST-NATIVE source and read-only inline CodeLens actions reveal the refreshed successor only when enabled');
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await config.update('defaultOpenMode', 'nativeReview', vscode.ConfigurationTarget.Workspace);
         let selectedEditor = await open(A);
@@ -306,19 +461,48 @@ module.exports = async function nativeReviewCheckpoint() {
         const revertedBlock = await run('revertSelectedBlock', editor.document.uri);
         assert.equal(revertedBlock.status, 'success', revertedBlock.reason);
         const realA = await vscode.workspace.openTextDocument(uri(A));
-        assert.equal(realA.isDirty, true, 'block Revert retains the established buffer-only contract');
+        assert.equal(vscode.workspace.getConfiguration('files', realA.uri).get('autoSave'), 'off');
+        assert.equal(realA.isDirty, false);
         assert.equal(realA.getText(), KEPT_A);
-        assert.equal(read(A), CURRENT_A, 'block Revert cannot silently save');
+        assert.equal(read(A), KEPT_A);
+        await cleared(A);
+        await vscode.window.showTextDocument(realA, { preview: false });
+        await ui('undo-in-editor');
+        await until('Ctrl+Z restores pre-Revert text', () => realA.getText() === CURRENT_A && realA.isDirty);
+        assert.equal(read(A), KEPT_A);
+        await vscode.commands.executeCommand('redo');
+        await until('native redo of block Revert', () => realA.getText() === KEPT_A);
         await saveRealDocument(A, KEPT_A);
         await cleared(A);
-        console.log('PASS HOST-NATIVE full-block Revert edits the actual buffer and persists only after explicit save');
+        console.log('PASS HOST-NATIVE block Revert saves with Auto Save off and Ctrl+Z restores the original edit');
 
         editor = await open(B);
         const keptFile = await run('keepFile', editor.document.uri);
         assert.equal(keptFile.status, 'success', keptFile.reason);
         await cleared(B);
         assert.equal(await original(B), CURRENT_B);
-        console.log('PASS HOST-NATIVE reviewed-file Keep delegates to the authoritative backend');
+        const realB = await vscode.workspace.openTextDocument(uri(B));
+        await vscode.window.showTextDocument(realB, { preview: false });
+        const versionB = realB.version;
+        await ui('undo-in-editor');
+        const restored = await review(B, CURRENT_B);
+        assert.equal(restored.change.originalContent, BASE_B);
+        assert.equal(await original(B), BASE_B);
+        assert.equal(realB.version, versionB);
+        assert.equal(realB.isDirty, false);
+        assert.equal(read(B), CURRENT_B);
+        const again = await vscode.commands.executeCommand('diffTracker.keepAllBlocksInFile', uri(B).fsPath, restored.token);
+        assert.equal(again.status, 'success', again.reason);
+        await cleared(B);
+        // Spaces can separate native undo groups. Type exactly one word.
+        await vscode.commands.executeCommand('type', { text: 'later' });
+        await until('native editor input after Keep', () => realB.getText().includes('later'));
+        await ui('undo-in-editor');
+        await until('Ctrl+Z targets later typing', () => realB.getText() === CURRENT_B);
+        assert.equal(await original(B), CURRENT_B);
+        assert.equal(read(B), CURRENT_B);
+        await cleared(B);
+        console.log('PASS HOST-NATIVE Ctrl+Z after Keep restores only the review, later typing uses native Undo');
 
         write(B, 'b header\nb footer\n');
         await review(B, 'b header\nb footer\n');
@@ -426,6 +610,7 @@ module.exports = async function nativeReviewCheckpoint() {
             }
             fs.writeFileSync(uri('native-opaque.bin').fsPath, Buffer.from([0, 1, 2, 3]));
             await config.update('defaultOpenMode', previousOpenMode, vscode.ConfigurationTarget.Workspace);
+            await config.update('autoRevealNextChange', previousReveal, vscode.ConfigurationTarget.Workspace);
             await config.update('nativeQuickDiff', previousQuickDiff, vscode.ConfigurationTarget.Workspace);
             await vscode.commands.executeCommand('workbench.action.closeAllEditors');
             await vscode.commands.executeCommand('notifications.clearAll');

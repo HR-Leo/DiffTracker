@@ -71,6 +71,89 @@ test('multiple threads, import once across restarts, discuss, reply, review and 
     assert.notEqual(reattached.replyFile, reopened.replyFile);
 });
 
+test('long workspace storage paths support reply import, inline edits and lock cleanup', async t => {
+    const { root } = await fixture(t);
+    const storage = path.join(root, 'workspaceStorage');
+    const directory = path.join(storage, 'w'.repeat(Math.max(1, 220 - storage.length)), 'comments');
+    const store = new ReviewCommentStore(directory);
+    const first = await store.create(root, '章节/一.tex', anchor, '请补充');
+    await writeFile(path.join(directory, first.replyFile), JSON.stringify({ status: 'review', body: '已补充' }));
+    const { records, errors } = await store.load();
+    assert.deepEqual(errors, []);
+    assert.equal(records[0].messages[1].body, '已补充');
+    await assert.rejects(store.edit(first, 0, '旧草稿'), /changed/);
+    const edited = await store.edit(records[0], 0, '补充数据');
+    assert.equal(edited.messages[1].body, '已补充');
+    assert.deepEqual(await store.load(), { records: [JSON.parse(JSON.stringify(edited))], errors: [] });
+    assert.ok(!(await readdir(directory)).some(name => name.endsWith('.locks')));
+    await store.delete(edited);
+    assert.deepEqual(await readdir(directory), []);
+});
+
+test('editing preserves the anchor, replies and status and invalidates previous reply targets', async t => {
+    const { store, directory, create, write } = await fixture(t);
+    const a = await create();
+    assert.equal(await store.edit(a, 0, ' 请具体说明 '), a);
+    const edited = await store.edit(a, 0, '第一行\n第二行');
+    assert.equal(edited.revision, a.revision + 1);
+    assert.equal(edited.status, 'open');
+    assert.notEqual(edited.replyFile, a.replyFile);
+    assert.equal(a.messages[0].body, '请具体说明');
+    await assert.rejects(store.edit(a, 0, 'stale'), /changed/);
+    await write(a.replyFile, { status: 'review', body: '旧版回复' });
+    await write(edited.replyFile, { status: 'discuss', body: '举例？' });
+    await assert.rejects(store.edit(edited, 0, 'conflict'), /pending/);
+    await assert.rejects(store.edit(edited, 0, edited.messages[0].body), /pending/);
+    const discussion = (await store.load()).records[0];
+    await assert.rejects(store.edit(discussion, 1, '替换 Agent'), /own comments/);
+    await assert.rejects(store.edit(discussion, -1, 'bad index'), /own comments/);
+    await assert.rejects(store.edit(discussion, 0, ' '), /16,000/);
+    await assert.rejects(store.edit(discussion, 0, 'a'.repeat(16001)), /16,000/);
+    const response = await store.reply(discussion, '是');
+    const revised = await store.edit(response, 2, '请举例');
+    assert.equal(revised.status, 'reopened');
+    assert.notEqual(revised.replyFile, response.replyFile);
+    const resolved = await store.setResolved(revised, true);
+    await store.edit(resolved, 0, '修改后的批注');
+    const current = (await new ReviewCommentStore(directory).load()).records[0];
+    assert.equal(current.status, 'resolved');
+    assert.equal(current.replyFile, undefined);
+    assert.deepEqual(current.anchor, a.anchor);
+    assert.deepEqual(current.messages.map(m => m.body), ['修改后的批注', '举例？', '请举例']);
+});
+
+test('a same-revision replacement invalidates changed and unchanged inline drafts', async t => {
+    const { store, create, write } = await fixture(t);
+    const original = await create();
+    const replacement = { ...original, messages: [{ author: 'user', body: 'external update' }] };
+    await write(`${original.id}.json`, replacement);
+    await assert.rejects(store.edit(original, 0, 'stale edit'), /changed/);
+    await assert.rejects(store.edit(original, 0, original.messages[0].body), /changed/);
+    assert.deepEqual((await store.load()).records, [replacement]);
+});
+
+test('a replacement during the pending-reply check cannot be overwritten by a draft', async t => {
+    const { store, directory, create, write } = await fixture(t);
+    const record = await create();
+    const replacement = { ...record, messages: [{ author: 'user', body: 'new conversation' }] };
+    const target = path.join(directory, `${record.id}.json`);
+    const stat = fs.lstat;
+    let replaced = false;
+    fs.lstat = async (name, ...args) => {
+        if (!replaced && name === path.join(directory, record.replyFile)) {
+            await write('new-thread.tmp', replacement);
+            await fs.rename(path.join(directory, 'new-thread.tmp'), target);
+            replaced = true;
+        }
+        return stat(name, ...args);
+    };
+    try {
+        await assert.rejects(store.edit(record, 0, 'obsolete draft'), /changed/);
+        assert.equal(replaced, true);
+        assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), replacement);
+    } finally { fs.lstat = stat; }
+});
+
 test('stale actions and concurrent updates cannot replace a newer conversation', async t => {
     const { store, create } = await fixture(t);
     const a = await create();

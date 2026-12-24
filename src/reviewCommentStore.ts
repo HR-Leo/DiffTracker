@@ -28,8 +28,13 @@ export interface ReviewComment {
 const idPattern = /^C[a-f0-9]{8}$/;
 const maxBytes = 256 * 1024;
 export const documentDigest = (text: string) => createHash('sha256').update(text).digest('hex');
-const validBody = (body: unknown): body is string =>
+export const validBody = (body: unknown): body is string =>
     typeof body === 'string' && body.length <= 16000 && !!body.trim();
+
+// External writers can replace a conversation without advancing its revision.
+export function sameConversation(current: ReviewComment | undefined, expected: ReviewComment) {
+    return current === expected || JSON.stringify(current) === JSON.stringify(expected);
+}
 
 export function captureAnchor(text: string, start: number, end: number): Anchor {
     if (start < 0 || end > text.length || start >= end || end - start > 32000) {
@@ -141,7 +146,9 @@ async function withRevisionLock(
         if (!ownerHasExited(owner)) { throw busy(); }
     }
 
-    const candidate = await fs.mkdtemp(path.join(locks, 'writer-'));
+    // Deep Windows workspace storage can exceed the plain mkdtemp path limit
+    // even when the conversation itself is readable. Keep staging on the same volume.
+    const candidate = await fs.mkdtemp(path.toNamespacedPath(path.join(locks, 'writer-')));
     const owner = path.join(candidate, 'owner.json');
     let claimed = false;
     let committed = false;
@@ -193,28 +200,28 @@ export class ReviewCommentStore {
         await this.update(record, undefined);
     }
 
+    private async checkCurrent(previous: ReviewComment) {
+        const current = await readJson(path.join(this.directory, `${previous.id}.json`));
+        if (!sameConversation(current, previous)) {
+            throw new Error('The conversation changed. Refresh Comments and try again.');
+        }
+    }
+
+    private async checkPendingReply(reply: string | undefined) {
+        if (reply && await exists(reply)) {
+            throw new Error('An agent reply is pending. Refresh Comments before continuing.');
+        }
+    }
+
     // Deletions take the same lock and check the same snapshot as edits and imports.
     private async update(previous: ReviewComment, data: string | undefined, importing = false) {
         const file = path.join(this.directory, `${previous.id}.json`);
-        // Fast stale check before creating an obsolete lock directory. Recheck inside it.
-        const checkCurrent = async () => {
-            const current = await readJson(file);
-            if (JSON.stringify(current) !== JSON.stringify(previous)) {
-                throw new Error('The conversation changed. Refresh Comments and try again.');
-            }
-        };
         const reply = !importing && previous.replyFile ? path.join(this.directory, previous.replyFile) : undefined;
-        const checkPendingReply = async () => {
-            if (reply && await exists(reply)) {
-                throw new Error('An agent reply is pending. Refresh Comments before continuing.');
-            }
-        };
-        await checkCurrent();
+        await this.checkCurrent(previous);
         await withRevisionLock(this.directory, previous, async (temp, commit) => {
-            await checkCurrent();
-            if (data !== undefined) { await fs.writeFile(temp, data, { mode: 0o600 }); }
-            await checkPendingReply();
+            await this.checkCurrent(previous);
             if (data === undefined) {
+                await this.checkPendingReply(reply);
                 // Keep the complete conversation until its old reply files are gone.
                 await this.discardAbandonedStaging(previous, temp);
                 const replyPattern = new RegExp(`^${previous.id}\\.([1-9][0-9]*)\\.reply\\.json$`);
@@ -224,13 +231,19 @@ export class ReviewCommentStore {
                         await fs.unlink(path.join(this.directory, name));
                     }
                 }
-                await checkPendingReply();
+                await this.checkPendingReply(reply);
+                await this.checkCurrent(previous);
                 await fs.unlink(file);
             } else {
+                await fs.writeFile(temp, data, { mode: 0o600 });
                 // A Windows reader can briefly deny replacement. Keep the same
                 // revision lock and staged bytes; never unlink the old record.
                 const delays = [10, 30, 60, 100];
                 for (let attempt = 0; ; attempt++) {
+                    // A reply lookup can yield to another writer. Compare the
+                    // whole conversation after that lookup on every attempt.
+                    await this.checkPendingReply(reply);
+                    await this.checkCurrent(previous);
                     try {
                         await fs.rename(temp, file);
                         break;
@@ -239,8 +252,6 @@ export class ReviewCommentStore {
                             attempt >= delays.length) { throw error; }
                     }
                     await new Promise(resolve => setTimeout(resolve, delays[attempt]));
-                    await checkCurrent();
-                    await checkPendingReply();
                 }
             }
             commit();
@@ -290,6 +301,26 @@ export class ReviewCommentStore {
 
     reply(record: ReviewComment, body: string) {
         return this.advance(record, 'reopened', { author: 'user', body: body.trim() });
+    }
+
+    async edit(record: ReviewComment, index: number, body: string) {
+        if (!Number.isInteger(index) || record.messages[index]?.author !== 'user') {
+            throw new Error('You can only edit your own comments.');
+        }
+        if (!validBody(body)) { throw new Error('Enter 1 to 16,000 characters.'); }
+        const text = body.trim();
+        if (record.messages[index].body === text) {
+            validate(record, record.id);
+            await this.checkPendingReply(record.replyFile && path.join(this.directory, record.replyFile));
+            await this.checkCurrent(record);
+            return record;
+        }
+        const messages = record.messages.slice();
+        messages[index] = { author: 'user', body: text };
+        const revision = record.revision + 1;
+        return this.write({
+            ...record, messages, revision, replyFile: expectedReply(record.id, revision, record.status)
+        }, record);
     }
 
     setResolved(record: ReviewComment, resolved: boolean) {

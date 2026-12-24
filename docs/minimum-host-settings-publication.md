@@ -90,6 +90,36 @@ read valid content. If failure recurs without a corresponding standard error,
 the remaining evidence gap is the workbench's actual read/parse result; this
 diagnostic does not justify clearing the context guard or claiming a Host fix.
 
+## Independent loader and writer comparison for #90
+
+The opt-in settings trace now reports an ordinal for each attempted write, a
+wall-clock timestamp for comparison with a second process, and whether the API
+key, value and Workspace target matched that proposal. Document open, change,
+save and close observations share this ordinal. The ordinal associates samples
+with an interval. It does not attribute filesystem events to the API caller.
+The normal Extension Host trace therefore reports `workbenchReadObserved` and
+`writerIdentified` as false.
+
+A separate local comparison on Linux used VS Code 1.80.2 with an isolated
+profile and a single synthetic folder. The original binary passed the ordinary
+settings scenario and its opt-in comparison. A disposable copy logged the
+configuration editor's model version and dirty state at the save boundary,
+plus the byte count and classification of the value returned by the workbench
+configuration loader and passed to the parser. The observer did not replace
+the read result. This instrumentation is separate from the extension and CI.
+
+| Controlled case | Workbench and document observations | Controller result |
+| --- | --- | --- |
+| Ordinary stopped Save | The second edit changed model version 2 to 3. The save received a dirty model, returned clean, and the loader and parser received the expected 210 bytes. | `applied`, three configuration updates |
+| Known second writer | While version 3 was dirty, a test participant wrote `{}` to the fixture. The loader and parser both saw 2 bytes. After the unset notification the participant restored the prior 174 bytes. The save returned clean and the loader and parser received the expected 210 bytes. | `partial`, two updates, no Apply or compensation |
+
+The second case demonstrates a real competing write with the same final
+readback as the intended second update. It does not establish that a competing
+writer caused either historical failure. The retained jobs lack workbench
+read and writer records. Recovering those historical facts from the final
+configuration is impossible. Keep the refusal and require a fresh reviewed
+action. Any change to how the settings are committed needs separate review.
+
 For failures in the traced `prepare` process, `HOST-WORKSPACE-FAILURE` retains
 the error category and up to four allowlisted suite file names and line numbers,
 including callers of shared wait helpers. `HOST-WORKSPACE-S4D` reports the

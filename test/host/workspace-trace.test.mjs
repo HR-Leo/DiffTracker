@@ -151,3 +151,35 @@ test('#90 distinguishes a transient publication from a cleared or unreadable set
         fs.rmSync(directory, { recursive: true, force: true });
     }
 });
+
+test('#90 correlates separate API calls without assigning a file event to its apparent writer', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-proof-'));
+    const file = path.join(directory, 'settings.json');
+    const folder = { watchExclude: [{ scope: 'all', pattern: '/PRIVATE_FIXTURE/' }] };
+    const expected = { ...folder, watchInclude: [] };
+    const workspace = { textDocuments: [], getConfiguration: () => ({
+        inspect: key => ({ workspaceValue: folder[key] })
+    }) };
+    fs.writeFileSync(file, JSON.stringify({ 'diffTracker.watchExclude': folder.watchExclude }));
+    const probe = lifecycle.observeSettingsWrite({ workspace, ConfigurationTarget: {Workspace: 2} }, file, performance.now());
+    try {
+        probe.begin('watchInclude', folder, expected);
+        probe.sample('api-start', ['watchInclude', [], 2]);
+        probe.sample('file-notification');
+        probe.begin('watchInclude', folder, expected);
+        probe.sample('api-start', ['watchInclude', ['PRIVATE_FIXTURE'], 2]);
+        probe.sample('api-start', ['watchInclude', [], 3]);
+        probe.sample('api-start', ['watchExclude', [], 2]);
+        const result = probe.finish();
+        assert.deepEqual(result.events.map(event => [event.writeId, event.requestMatches]), [
+            [1, true], [1, undefined], [2, false], [2, false], [2, false]
+        ]);
+        assert.ok(result.events.every(event => Number.isSafeInteger(event.wallMs)));
+        assert.equal(result.workbenchReadObserved, false);
+        assert.equal(result.writerIdentified, false);
+        assert.doesNotMatch(JSON.stringify(result), /PRIVATE_FIXTURE|settings-proof-/);
+    } finally {
+        probe.finish();
+        fs.rmSync(directory, {recursive:true, force:true});
+    }
+});

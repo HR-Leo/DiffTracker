@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
 const { DiffTracker } = require('../../../out/diffTracker.js');
+const { symlinkSkipReason } = require('../../symlink-probe.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate) {
     const deadline = Date.now() + 30000;
@@ -122,13 +123,19 @@ module.exports = async function auditHost(workspace) {
             console.log(`PASS HOST-PARENT ${batch ? 'batch' : 'file'} recovery`);
         }
         console.log('PASS HOST-AUDIT file and batch recovery recreate deleted parent hierarchy');
-        fs.writeFileSync(p, 'edit\n');
-        await stableReview(tracker, p);
-        const token = tracker.getReviewToken(p);
-        fs.unlinkSync(p); fs.symlinkSync(q, p);
-        assert.notEqual((await tracker.revertFile(p, token)).status, 'success');
-        assert.equal(fs.readFileSync(q, 'utf8'), 'edit\n');
-        console.log('PASS HOST-AUDIT internal symlink preserves unrelated target');
+        // Keep the disposable link outside the workspace watched by the real Host.
+        const skipReason = process.platform === 'win32' && symlinkSkipReason(q, path.join(storage, 'symlink-probe'));
+        if (skipReason) {
+            console.log(`SKIP HOST-AUDIT internal symlink preserves unrelated target (${skipReason})`);
+        } else {
+            fs.writeFileSync(p, 'edit\n');
+            await stableReview(tracker, p);
+            const token = tracker.getReviewToken(p);
+            fs.unlinkSync(p); fs.symlinkSync(q, p);
+            assert.notEqual((await tracker.revertFile(p, token)).status, 'success');
+            assert.equal(fs.readFileSync(q, 'utf8'), 'edit\n');
+            console.log('PASS HOST-AUDIT internal symlink preserves unrelated target');
+        }
         fs.writeFileSync(recoveryPath, 'edit\n');
         await stableReview(tracker, recoveryPath);
         const reverted = await tracker.revertFile(recoveryPath);

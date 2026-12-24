@@ -100,6 +100,52 @@ export function registerCrossBranchKeep(h) {
             vscode.workspace.getWorkspaceFolder = oldGetFolder;
         }
     }
+    test('ISSUE-100 a paused branch permits text Keep but does not arm editor Undo', () => fixture(async ctx => {
+        const { tracker, target } = ctx;
+        const workspace = snapshot(ctx);
+        assert.ok(tracker.getGitPauseReason(target));
+        assert.equal((await tracker.keepAllChangesInFile(target)).status, 'success');
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        assert.equal(await tracker.undoLastKeep(), undefined);
+        assert.equal(tracker.getOriginalContent(target), after);
+        assert.ok(tracker.getGitPauseReason(target));
+        assert.deepEqual(snapshot(ctx), workspace);
+    }));
+    for (const mutation of ['none', 'branch', 'disk', 'dirty']) {
+        test(`ISSUE-100 Git-backed Undo Keep rechecks ${mutation} during persistence`, () => fixture(async ctx => {
+            const { tracker, target, storage } = ctx;
+            const reviewed = tracker.getReviewToken(target);
+            const keep = await tracker.keepAllChangesInFile(target, reviewed);
+            assert.equal(keep.status, 'success', keep.reason);
+            const gate = pause(path.join(storage, 'session-state.tmp.json'), 'write');
+            const operation = tracker.undoLastKeep();
+            try {
+                await Promise.race([gate.entered, operation.then(result => {
+                    throw new Error(`Undo ended before the write barrier: ${JSON.stringify(result)}`);
+                })]);
+                if (mutation === 'branch') { ctx.setLive([{ ...ctx.b, headName: 'branch-c' }]); }
+                if (mutation === 'disk') { fs.writeFileSync(target, 'new external edit\n'); }
+                if (mutation === 'dirty') {
+                    const doc = document(target);
+                    doc.text = 'more typing\n'; doc.isDirty = true; doc.version++;
+                }
+            } finally { gate.release(); }
+            const workspace = snapshot(ctx);
+            const result = await operation;
+            if (mutation === 'none') {
+                assert.equal(result.status, 'success', result.reason);
+                assert.deepEqual(tracker.getReviewToken(target), reviewed);
+            } else {
+                assert.notEqual(result.status, 'success');
+                if (mutation === 'dirty') { assert.equal(document(target).getText(), 'more typing\n'); }
+            }
+            const expected = mutation === 'none' ? before : after;
+            assert.equal(tracker.getOriginalContent(target), expected);
+            assert.equal(saved(storage).fileSnapshots.find(([p]) => p === target)?.[1], expected);
+            assert.deepEqual(saved(storage).gitContexts, [ctx.a]);
+            assert.deepEqual(snapshot(ctx), workspace);
+        }, { crossBranch: false }));
+    }
     for (const phase of ['temporary write', 'primary publication']) {
         for (const action of ['file', 'block', 'batch']) {
             test(`CROSS-BRANCH-KEEP LIFECYCLE stopped ${action} during ${phase} blocks Start until recovery`, () => fixture(async ctx => {

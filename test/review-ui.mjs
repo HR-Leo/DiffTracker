@@ -66,7 +66,7 @@ function harness(change = { filePath, fileName: 'empty.m', originalContent: '', 
         const module = { exports: {} };
         cache.set(filename, module.exports);
         vm.runInNewContext(output, {
-            module, exports: module.exports, process, console, setTimeout, clearTimeout,
+            module, exports: module.exports, process, console, Buffer, setTimeout, clearTimeout,
             require: name => name === 'vscode' ? vscode
                 : name.startsWith('.') ? load(path.relative(path.resolve('src'), path.resolve(path.dirname(filename), name + '.ts')))
                 : require(name)
@@ -129,26 +129,50 @@ function runInline(html) {
         listeners = {};
         disabled = false;
         textContent = '';
+        value = '';
+        style = { setProperty() {} };
+        parentElement = { querySelector: () => new Element() };
         classList = { values: new Set(), toggle(name, enabled) { if (enabled) this.values.add(name); else this.values.delete(name); }, contains(name) { return this.values.has(name); } };
         set innerHTML(value) { this.html = value; this.children = []; }
         get innerHTML() { return this.html ?? ''; }
         addEventListener(event, handler) { this.listeners[event] = handler; }
+        setAttribute(name, value) { this[name] = value; }
         appendChild(child) { this.children.push(child); }
+        replaceChildren(...children) { this.children = children; }
         querySelectorAll() { return []; }
+        getBoundingClientRect() { return { top: 0, bottom: 0 }; }
+        scrollIntoView(options) { this.scrolled = options; }
+        setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+        focus() { this.focused = true; }
     }
     const elements = new Map();
     const listeners = {};
     const sent = [];
     let rendererCalls = 0;
+    const renderedContents = [];
     const rendererOptions=[];
     const window = {
+        getComputedStyle: () => ({ lineHeight: '20px', paddingTop: '8px' }),
         PierreDiffs: {
-            FileDiff: class { constructor(options){rendererOptions.push(options);} render() { rendererCalls++; } cleanUp(){} },
-            parseDiffFromFile: () => ({ hunks: [] })
+            FileDiff: class {
+                constructor(options){this.options=options;rendererOptions.push(options);}
+                render({lineAnnotations, containerWrapper}) {
+                    rendererCalls++;
+                    for (const annotation of lineAnnotations) {
+                        containerWrapper.appendChild(this.options.renderAnnotation(annotation));
+                    }
+                }
+                cleanUp(){}
+            },
+            parseDiffFromFile: (before, after) => {
+                renderedContents.push([before.contents, after.contents]);
+                return { hunks: [], oldLines: before.contents.split('\n'), newLines: after.contents.split('\n') };
+            }
         },
         addEventListener: (event, handler) => { listeners[event] = handler; }
     };
     const document = {
+        addEventListener: (event, handler) => { listeners[event] = handler; },
         getElementById(id) {
             if (!elements.has(id)) { elements.set(id, new Element()); }
             return elements.get(id);
@@ -157,12 +181,15 @@ function runInline(html) {
     };
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1);
-    vm.runInNewContext(scripts[0][1], {
+    const context = {
         window, document, acquireVsCodeApi: () => ({ postMessage: value => sent.push(value) }),
-        console: { debug() {}, warn() {} }
-    }, { filename: 'production-webview-inline.js' });
+        ResizeObserver: class { observe() {} },
+        console: { debug() {}, warn() {} }, setTimeout, clearTimeout
+    };
+    vm.runInNewContext(fs.readFileSync('webview/currentTextEditor.js', 'utf8'), context);
+    vm.runInNewContext(scripts[0][1], context, { filename: 'production-webview-inline.js' });
     return {
-        elements, sent, rendererOptions,rendererCalls: () => rendererCalls,
+        elements, sent, listeners, rendererOptions, renderedContents, rendererCalls: () => rendererCalls,
         receive: message => listeners.message({ data: message }),
         notice: () => elements.get('diff-container').children.map(child => child.textContent).join(''),
         click: id => elements.get(id).listeners.click()
@@ -174,6 +201,341 @@ async function test(name, fn) {
     await fn();
     count++;
     console.log(`PASS ${name}`);
+}
+
+await test('ISSUE-101 renderer receives real final newlines on open, refresh and draft preview', () => {
+    const change = { filePath, fileName: 'empty.m', originalContent: 'base\r\n', currentContent: 'edited\n', reviewKind: 'text' };
+    const h = harness(change);
+    h.tracker.getOriginalContent = () => change.originalContent;
+    h.vscode.workspace.isTrusted = true;
+    const ui = runInline(h.panel.getHtmlContent());
+    assert.deepEqual(ui.renderedContents.at(-1), ['base\n', 'edited\n']);
+    change.currentContent = 'no newline';
+    h.panel.sendDataUpdate();
+    ui.receive(h.messages.at(-1));
+    assert.deepEqual(ui.renderedContents.at(-1), ['base\n', 'no newline']);
+    ui.click('btn-edit-current');
+    const requestId = ui.sent.at(-1).requestId;
+    ui.receive({ command: 'editReady', requestId, editId: requestId, reviewToken, content: 'draft\r\n\r\n' });
+    assert.deepEqual(ui.renderedContents.at(-1), ['base\n', 'draft\n\n']);
+    const calls = ui.rendererCalls();
+    ui.elements.get('current-editor').value = 'base';
+    ui.click('btn-unified');
+    ui.click('btn-preview-edit');
+    assert.equal(ui.rendererCalls(), calls, 'final EOL alone must not add a phantom change');
+});
+
+await test('ISSUE-101 Webview edits only the current side and keeps a conflicted draft for copying', async () => {
+    const h = harness({ filePath, fileName: 'empty.m', originalContent: 'base', currentContent: 'changed\r\n', reviewKind: 'text' });
+    const { tracker, panel } = h;
+    const captured = { review: reviewToken, version: 3, document: {}, content: 'changed\r\n' };
+    h.vscode.workspace.isTrusted = true;
+    tracker.prepareCurrentTextEdit = async token => {
+        assert.equal(token.filePath, filePath);
+        return captured;
+    };
+    const applied = [];
+    tracker.applyCurrentTextEdit = async (draft, text, save, current) => {
+        assert.equal(draft, captured);
+        assert.ok(current());
+        applied.push({ text, save });
+        return { status: 'conflict', reason: 'External change' };
+    };
+    const ui = runInline(panel.getHtmlContent());
+    const edit = ui.elements.get('btn-edit-current');
+    assert.equal(edit.hidden, false);
+    ui.click('btn-edit-current');
+    const begin = ui.sent.at(-1);
+    assert.equal(begin.command, 'beginEdit');
+    await panel.handleMessage(begin);
+    ui.receive(h.messages.find(message => message.command === 'editReady'));
+    const input = ui.elements.get('current-editor');
+    assert.equal(input.value, 'changed\n');
+    assert.ok(input.focused);
+    assert.equal(ui.elements.get('btn-keep-all').disabled, true);
+    assert.equal(ui.elements.get('btn-reject-all').disabled, true);
+    input.value = '雪\n</textarea><script>bad()</script>\n';
+    input.listeners.input();
+    ui.click('btn-save-edit');
+    const send = ui.sent.at(-1);
+    assert.equal(send.command, 'applyEdit');
+    assert.equal(send.text, input.value);
+    assert.equal(send.save, true);
+    await panel.handleMessage({ ...send, editId: 'wrong', requestId: 'stale' });
+    assert.equal(applied.length, 0);
+    await panel.handleMessage(send);
+    await panel.handleMessage(send);
+    assert.deepEqual(applied, [{ text: input.value, save: true }]);
+    for (const message of h.messages.filter(item => item.command !== 'editReady')) { ui.receive(message); }
+    assert.match(ui.elements.get('edit-status').textContent, /External change/);
+    assert.equal(input.value, '雪\n</textarea><script>bad()</script>\n');
+    assert.equal(ui.elements.get('inline-editor').hidden, false);
+    assert.equal(ui.elements.get('diff-container').hidden, true);
+    assert.equal(h.commands.length, 0);
+    ui.click('btn-discard-edit');
+    await panel.handleMessage(ui.sent.at(-1));
+    assert.equal(ui.elements.get('inline-editor').hidden, true);
+    assert.equal(ui.elements.get('diff-container').hidden, false);
+    assert.equal(ui.elements.get('btn-keep-all').disabled, false);
+});
+
+for (const style of ['split', 'unified']) {
+    await test(`ISSUE-101 ${style} edits a current line in place and preserves selection through preview`, () => {
+        const h = harness({ filePath, originalContent: 'old\nline', currentContent: 'a\r\n雪\r\nnew', reviewKind: 'text' });
+        h.panel.currentStyle = style;
+        h.tracker.getOriginalContent = () => 'old\nline';
+        h.vscode.workspace.isTrusted = true;
+        const ui = runInline(h.panel.getHtmlContent());
+        const container = ui.elements.get('diff-container');
+        const current = ui.elements.get('current-editor');
+        const original = ui.elements.get('original-text');
+        const surface = ui.elements.get('inline-editor');
+        container.getBoundingClientRect = () => ({ top: 10 });
+        // display:none returns a zero scrollTop until the diff is visible again.
+        let scrollTop = 725;
+        Object.defineProperty(container, 'scrollTop', {
+            get: () => container.hidden ? 0 : scrollTop,
+            set: value => { scrollTop = value; }
+        });
+        const doubleClick = (side, lineType) => {
+            const column = { hasAttribute: key => key === 'data-deletions' && side === 'old' };
+            const row = { dataset: { line: '3', lineType }, closest: () => column, getBoundingClientRect: () => ({ top: 55 }) };
+            const content = { hasAttribute: name => name === 'data-column-content', closest: () => row,
+                getRootNode: () => ({ getSelection: () => ({ rangeCount: 0 }) }) };
+            container.listeners.dblclick({ button: 0, composedPath: () => [content, row, column] });
+        };
+        doubleClick('old', 'context');
+        doubleClick('current', 'change-deletion');
+        assert.equal(ui.sent.length, 0, 'neither an old column nor a removed row can start an edit');
+        doubleClick('current', 'context-expanded');
+        const { requestId } = ui.sent.at(-1);
+        ui.receive({ command: 'editReady', requestId, editId: requestId, reviewToken, content: 'a\r\n雪\r\nnew' });
+        assert.equal(current.selectionStart, 4);
+        assert.equal(original.value, 'old\nline');
+        assert.equal(original.parentElement.hidden, style === 'unified');
+        assert.equal(container.hidden, true);
+        assert.equal(surface.hidden, false);
+        current.value = 'a\n雪\nmine\n';
+        current.setSelectionRange(4, 8);
+        ui.click('btn-preview-edit');
+        assert.equal(container.hidden, false);
+        assert.equal(container.scrollTop, 725, 'preview must retain the review viewport');
+        assert.equal(surface.hidden, true);
+        assert.deepEqual(ui.renderedContents.at(-1), ['old\nline', 'a\n雪\nmine\n']);
+        ui.click('btn-preview-edit');
+        assert.equal(surface.hidden, false);
+        assert.equal(current.value.slice(current.selectionStart, current.selectionEnd), 'mine');
+        const localKeys = [];
+        for (const event of [
+            { key: 'z', ctrlKey: true }, { key: 'y', ctrlKey: true }, { key: 'Z', metaKey: true, shiftKey: true },
+            { key: 's', ctrlKey: true }, { key: 'z', ctrlKey: true, isComposing: true }, { key: 'z' }
+        ]) {
+            current.listeners.keydown({ ...event, stopPropagation() { localKeys.push(event.key); } });
+        }
+        assert.deepEqual(localKeys, ['z', 'y', 'Z']);
+        ui.listeners.keydown({ key: 's', ctrlKey: true, isComposing: true });
+        ui.listeners.keydown({ key: 's', ctrlKey: true, shiftKey: true });
+        assert.equal(ui.sent.length, 1);
+        let saveHandled = false;
+        ui.listeners.keydown({ key: 's', ctrlKey: true, defaultPrevented: true, preventDefault() {},
+            stopPropagation() { saveHandled = true; } });
+        assert.equal(saveHandled, true);
+        assert.equal(ui.sent.at(-1).text, current.value);
+        assert.equal(ui.sent.at(-1).save, true);
+    });
+}
+
+await test('ISSUE-101 an external refresh locks the displayed draft and never retargets a later Save', async () => {
+    const h = harness({ filePath, fileName: 'empty.m', originalContent: 'base', currentContent: 'a\nb\nchanged', reviewKind: 'text' });
+    h.vscode.workspace.isTrusted = true;
+    h.tracker.prepareCurrentTextEdit = async () => ({ review: reviewToken, content: 'a\nb\nchanged' });
+    h.tracker.getChangeBlocks = () => [{ blockId: 'third', blockIndex: 0, startLine: 3, endLine: 3,
+        type: 'modified', changes: [{ lineNumber: 3, originalLineNumber: 3 }] }];
+    const panel = h.open(), ui = runInline(h.state.createdPanels[0].webview.html);
+    ui.click('btn-edit-current');
+    await panel.handleMessage(ui.sent.at(-1));
+    for (const message of h.messages) { ui.receive(message); }
+    const input = ui.elements.get('current-editor');
+    assert.equal(input.selectionStart, 4);
+    input.value = 'local draft';
+    h.tracker.getReviewToken = () => ({ ...reviewToken, currentRevision: 'external revision' });
+    h.state.changes[0].currentContent = 'external revision';
+    panel.update(filePath);
+    ui.receive(h.messages.at(-1));
+    assert.equal(input.value, 'local draft');
+    assert.equal(input.readOnly, true);
+    assert.equal(ui.elements.get('btn-save-edit').disabled, true);
+    ui.click('btn-save-edit');
+    panel.update('/workspace/other.m');
+    assert.equal(panel.filePath, filePath);
+    assert.equal(ui.sent.length, 1);
+    assert.equal(h.commands.length, 0);
+    ui.click('btn-discard-edit');
+    await panel.handleMessage(ui.sent.at(-1));
+    panel.update('/workspace/other.m');
+    assert.equal(panel.filePath, '/workspace/other.m');
+    panel.dispose();
+});
+
+for (const kind of ['unknown', 'opaque', 'deleted', 'stopped', 'untrusted', 'large']) {
+    await test(`ISSUE-101 no current-side editor for ${kind}`, async () => {
+        const h = harness({ filePath, originalContent: 'base', currentContent: 'changed',
+            reviewKind: ['unknown', 'opaque'].includes(kind) ? kind : 'text',
+            isDeleted: kind === 'deleted', largeFileReminder: kind === 'large' ? { pending: true } : undefined });
+        h.tracker.getIsRecording = () => kind !== 'stopped';
+        h.vscode.workspace.isTrusted = kind !== 'untrusted';
+        const ui = runInline(h.panel.getHtmlContent());
+        assert.equal(ui.elements.get('btn-edit-current').hidden, true);
+        ui.click('btn-edit-current');
+        assert.equal(ui.sent.length, 0);
+        await h.panel.handleMessage({ command: 'applyEdit', filePath, viewGeneration: 0, editId: 'unissued',
+            text: 'cannot write', requestId: 'forged', save: true, reviewToken });
+        assert.equal(h.commands.length, 0);
+    });
+}
+
+await test('Webview previous and next use sidebar order, reject stale neighbors and only switch the panel', async () => {
+    const h = harness();
+    h.vscode.workspace.getWorkspaceFolder = () => ({ uri: {fsPath: '/workspace'}, name: 'project' });
+    const entries = ['/workspace/a.m', '/workspace/z/b.m', '/workspace/z/deeper/d.m', '/workspace/c.m'];
+    h.state.changes = entries.map(filePath => ({
+        filePath, fileName: path.basename(filePath), originalContent: 'base', currentContent: 'edit', changes: []
+    }));
+    const tree = new (h.load('diffTreeView.ts').DiffTreeDataProvider)(h.tracker);
+    const list = items => Array.from(items).flatMap(item => item.children ? list(item.children) : item.filePath ? [item.filePath] : []);
+    const paths = list(await tree.getChildren());
+    assert.deepEqual(paths, [entries[2],entries[1],entries[0],entries[3]]);
+    const panel = h.open(paths[0]), ui = runInline(h.state.createdPanels[0].webview.html);
+    const previous = ui.elements.get('btn-prev-file'), next = ui.elements.get('btn-next-file');
+    assert.equal(previous.disabled, true);
+    assert.equal(next.disabled, false);
+    ui.click('btn-next-file');
+    const first = ui.sent.at(-1);
+    await panel.handleMessage(first);
+    assert.equal(panel.filePath, paths[1]);
+    ui.receive(h.messages.at(-1));
+    assert.equal(ui.elements.get('filename').textContent, 'b.m');
+    assert.equal(previous.disabled, false);
+    await panel.handleMessage(first);
+    assert.equal(panel.filePath, paths[1], 'replayed action must not skip a file');
+    ui.click('btn-next-file');
+    h.state.changes = h.state.changes.filter(change => change.filePath !== paths[2]);
+    await panel.handleMessage(ui.sent.at(-1));
+    assert.equal(panel.filePath, paths[1], 'never retarget a stale click');
+    ui.receive(h.messages.at(-1));
+    ui.click('btn-next-file');
+    await panel.handleMessage(ui.sent.at(-1));
+    ui.receive(h.messages.at(-1));
+    assert.equal(panel.filePath, paths[3]);
+    assert.equal(next.disabled, true);
+    h.state.changes = h.state.changes.filter(change => change.filePath === paths[3]);
+    h.state.trackListeners[0]({changedFiles:[],removedFiles:paths.slice(0,2)});
+    ui.receive(h.messages.at(-1));
+    assert.equal(previous.disabled, true);
+    h.state.changes = [];
+    h.state.trackListeners[0]({changedFiles:[],removedFiles:[paths[3]]});
+    ui.receive(h.messages.at(-1));
+    assert.equal(next.disabled && previous.disabled, true);
+    assert.equal(h.commands.length, 0);
+    assert.equal(h.state.updates.length, 0);
+});
+
+for (const action of ['keepAll', 'keepBlock']) {
+    await test(`Webview ${action} leaves manual file navigation available after the last change`, async () => {
+        const h = harness();
+        h.vscode.workspace.getWorkspaceFolder = () => ({ uri: { fsPath: '/workspace' }, name: 'project' });
+        const make = filePath => ({ filePath, fileName: path.basename(filePath),
+            originalContent: 'old', currentContent: 'new', reviewKind: 'text' });
+        // Folders come before files in the sidebar, even if the last folder disappears.
+        const before = make('/workspace/b/previous.txt');
+        const current = make('/workspace/z/current.txt');
+        const after = make('/workspace/a.txt');
+        h.state.changes = [after, current, before];
+        h.tracker.getReviewToken = target => h.state.changes.some(c => c.filePath === target)
+            ? { ...reviewToken, filePath: target } : undefined;
+        h.tracker.getChangeBlocks = () => [{ blockId: 'last', blockIndex: 0, type: 'modified',
+            startLine: 1, endLine: 1, changes: [{ lineNumber: 1, originalLineNumber: 1 }] }];
+        const panel = h.open(current.filePath);
+        const ui = runInline(h.state.createdPanels[0].webview.html);
+        const previous = ui.elements.get('btn-prev-file'), next = ui.elements.get('btn-next-file');
+        if (action === 'keepAll') { ui.click('btn-keep-all'); }
+        else {
+            const block = ui.elements.get('diff-container').children[0];
+            block.children.find(button => button.className === 'btn-keep').listeners.click({ stopPropagation() {} });
+        }
+        assert.equal(ui.sent[0].command, action);
+        const pending = panel.handleMessage(ui.sent[0]);
+        h.state.changes = [after, before];
+        h.state.trackListeners[0]({ changedFiles: [], removedFiles: [current.filePath] });
+        ui.receive(h.messages.shift());
+        assert.ok(previous.disabled && next.disabled, 'wait for the active review to finish');
+        await pending;
+        for (const message of h.messages) { ui.receive(message); }
+        assert.equal(panel.filePath, current.filePath, 'finishing does not force navigation');
+        assert.equal(h.messages.at(-1).hasFileChange, false);
+        assert.ok(ui.elements.get('btn-keep-all').disabled && ui.elements.get('btn-reject-all').disabled);
+        assert.equal(ui.elements.get('btn-edit-current').hidden, true);
+        assert.equal(previous.disabled, false);
+        assert.equal(next.disabled, false);
+        assert.equal(previous.title, before.filePath);
+        assert.equal(next.title, after.filePath);
+        ui.click('btn-next-file');
+        const stale = ui.sent.at(-1);
+        const replacement = make('/workspace/c.txt');
+        h.state.changes = [before, replacement];
+        await panel.handleMessage(stale);
+        assert.equal(panel.filePath, current.filePath, 'a stale click must not open the replacement');
+        ui.receive(h.messages.at(-1));
+        assert.equal(next.title, replacement.filePath);
+        const forward = action === 'keepAll';
+        ui.click(forward ? 'btn-next-file' : 'btn-prev-file');
+        await panel.handleMessage(ui.sent.at(-1));
+        ui.receive(h.messages.at(-1));
+        assert.equal(panel.filePath, forward ? replacement.filePath : before.filePath);
+        assert.equal(forward ? next.disabled : previous.disabled, true);
+        assert.equal(h.commands.length, 1, 'moving on must not make another review decision');
+        assert.deepEqual(h.state.updates, []);
+    });
+}
+
+for (const style of ['split','unified']) {
+    await test(`Webview ${style} moves between rendered changes only and invalidates detached controls`, () => {
+        const h = harness({filePath,fileName:'empty.m',originalContent:'a\nb\nc',currentContent:'A\nb\nC'});
+        h.panel.currentStyle = style;
+        h.tracker.getOriginalContent = () => 'a\nb\nc';
+        h.tracker.getChangeBlocks = () => [1,3].map((line, i) => ({
+            blockId:`block-${line}`,blockIndex:i,startLine:line,endLine:line,type:'modified',
+            changes:[{lineNumber:line,originalLineNumber:line}]
+        }));
+        const ui = runInline(h.panel.getHtmlContent());
+        const [first,last] = ui.elements.get('diff-container').children;
+        const button = (row, name) => row.children.find(child => child.className === name);
+        const next = button(first, 'btn-next-change');
+        assert.equal(next.textContent, '↓');
+        assert.equal(next.title, 'Next change');
+        assert.equal(next['aria-label'], next.title);
+        const previous = button(last, 'btn-prev-change');
+        assert.equal(previous.textContent, '↑');
+        assert.equal(previous.title, 'Previous change');
+        assert.equal(previous['aria-label'], previous.title);
+        assert.equal(button(first, 'btn-prev-change').disabled, true);
+        assert.equal(button(last, 'btn-next-change').disabled, true);
+        next.listeners.click({stopPropagation(){}});
+        assert.equal(last.scrolled.block, 'center');
+        assert.equal(last.focused, true);
+        assert.equal(ui.sent.length, 0);
+        last.scrolled = undefined;
+        const one = h.tracker.getChangeBlocks().slice(0,1);
+        h.tracker.getChangeBlocks = () => one;
+        h.panel.sendDataUpdate();
+        ui.receive(h.messages.at(-1));
+        next.listeners.click({stopPropagation(){}});
+        assert.equal(last.scrolled, undefined);
+        const only = ui.elements.get('diff-container').children[0];
+        assert.equal(button(only, 'btn-prev-change').disabled, true);
+        assert.equal(button(only, 'btn-next-change').disabled, true);
+        assert.deepEqual(ui.sent, []);
+    });
 }
 
 await test('SOURCE-PREFERENCE hides persisted source hints by default in tree and initial/incremental WebView',async()=>{
@@ -817,6 +1179,28 @@ function connectScopeEditor(h) {
     waiting.forEach(message=>ui.receive(message));
     return {...ui,action:()=>lastAction};
 }
+
+await test('ISSUE-71 visible cache preferences are separate from an unsaved monitoring draft', async () => {
+    const h = monitoringScopeCommandHarness();
+    await h.run('manageMonitoringScope');
+    const panel = h.WatchExcludePanel.currentPanel;
+    const ui = connectScopeEditor(h);
+    const list = ui.elements.get('cache-directories');
+    assert.match(list.textContent, /__pycache__\//);
+    assert.match(list.textContent, /\.pytest_cache\//);
+    ui.input('includes', '[{"scope":"all","path":"src/__pycache__/manual.txt"}]');
+    const draft = ui.state();
+    ui.click('edit-cache-directories');
+    assert.equal(h.commands.at(-1)[0], 'workbench.action.openSettings');
+    assert.equal(h.commands.at(-1)[1], '@id:diffTracker.ignoredCacheDirectories');
+    assert.deepEqual(h.state.updates, []);
+    h.state.configuration.ignoredCacheDirectories = [];
+    await panel.postStatus();
+    assert.equal(list.textContent, 'No cache defaults enabled');
+    assert.deepEqual(ui.state(), draft);
+    assert.equal(h.state.applies, 0);
+    panel.dispose();
+});
 
 await test('LIFECYCLE-DIAGNOSTICS legacy compatibility, rule review and uncommitted migration have distinct status',async()=>{
     const h=monitoringScopeCommandHarness(),roots=h.tracker.getEffectiveMonitoringScope().roots;
@@ -2232,6 +2616,20 @@ for(const workspaceValue of [true,false,undefined]) await test(`SOURCE-PREFERENC
     if(workspaceValue!==undefined){assert.equal(global.enableSourceTracking,false,'a workspace override does not change the global preference');}
     provider.dispose();
 });
+await test('ISSUE-103 navigation toggles update workspace overrides and keep the two choices independent', async () => {
+    const h = harness();
+    const workspace = { autoRevealNextChange: true, autoOpenNextPendingFile: false };
+    h.state.configuration = h.state.workspaceConfiguration = workspace;
+    const provider = new (h.load('settingsTreeView.ts').SettingsTreeDataProvider)();
+    const recording = provider.getChildren().find(row => row.label === 'Recording');
+    const items = provider.getChildren(recording);
+    assert.equal(items.find(row => row.settingKey === 'autoRevealNextChange').isEnabled, true);
+    assert.equal(items.find(row => row.settingKey === 'autoOpenNextPendingFile').isEnabled, false);
+    await provider.toggleSetting('autoRevealNextChange');
+    await provider.toggleSetting('autoOpenNextPendingFile');
+    assert.deepEqual(h.state.updates, [['autoRevealNextChange', false, 2], ['autoOpenNextPendingFile', true, 2]]);
+    provider.dispose();
+});
 await test('settings tree shows the selected Native Review label',()=>{
     const h=harness();h.state.configuration={defaultOpenMode:'nativeReview'};
     const provider=new (h.load('settingsTreeView.ts').SettingsTreeDataProvider)();
@@ -2676,6 +3074,148 @@ for(const pattern of ['/plain/','/plain/*'])await test(`file exclusion is not co
     assert.equal(outcome.status,'saved');assert.ok(h.state.workspaceConfiguration.watchExclude.some(rule=>rule.pattern==='/plain'));
 });
 
+for (const scenario of ['keep', 'revert', 'last', 'inline', 'inline-stale', 'background-tab', 'active-tab', 'noop', 'disabled', 'disabled-during', 'conflict', 'failed',
+    'cancelled', 'switched', 'switched-back', 'moved', 'paused', 'dirty', 'epoch', 'newer', 'webview', 'no-more', 'cross-file']) {
+    await test(`ISSUE-103 inline navigation ${scenario}`, async () => {
+        const h = harness();
+        const config = h.state.configuration;
+        config.autoRevealNextChange = scenario !== 'disabled';
+        config.autoOpenNextPendingFile = scenario === 'cross-file';
+        const inline = scenario.startsWith('inline');
+        let changedEditor, moved, changedDoc, changedTabs;
+        const reveal = [];
+        let text = 'fresh text';
+        const document = { uri: { scheme: inline ? 'diff-tracker-inline' : 'file',
+            fsPath: inline ? path.join(path.dirname(filePath), '(Diff) ' + path.basename(filePath)) : filePath },
+            getText: () => text, isClosed: false, isDirty: false, lineCount: 10, version: 2 };
+        const editor = { document, revealRange: range => reveal.push(range) };
+        Object.assign(h.vscode, { Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+            Selection: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+            TextEditorRevealType: { InCenter: 1 }, TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2 } });
+        Object.assign(h.vscode.window, { activeTextEditor: editor,
+            tabGroups: {
+                activeTabGroup: { activeTab: {} },
+                onDidChangeTabs: fn => { changedTabs = fn; return { dispose() { changedTabs = undefined; } }; },
+                onDidChangeTabGroups: () => ({ dispose() {} })
+            },
+            onDidChangeActiveTextEditor: fn => { changedEditor = fn; return { dispose() { changedEditor = undefined; } }; },
+            onDidChangeTextEditorSelection: fn => { moved = fn; return { dispose() { moved = undefined; } }; } });
+        h.vscode.workspace.onDidChangeTextDocument = fn => {
+            changedDoc = fn;
+            return { dispose() { changedDoc = undefined; } };
+        };
+        const blocks = [{ blockId: 'a', startLine: 2 }, { blockId: 'b', startLine: 4 }, { blockId: 'c', startLine: 9 }];
+        let remaining = blocks, token = reviewToken;
+        let current = { filePath, currentContent: text, reviewKind: 'text' };
+        const other = { filePath: '/workspace/z.txt' };
+        const inlineView = { content: 'new inline projection', lineTypes: ['unchanged','deleted','added','unchanged','unchanged',
+            'deleted','added','unchanged','unchanged','unchanged'] };
+        Object.assign(h.tracker, { getChangeBlocks: () => remaining, getReviewToken: () => token,
+            getInlineView: () => inlineView, getTrackedChanges: () => [current, other].filter(Boolean),
+            getTrackedChange: p => p === filePath ? current : other, getPausedGitRepositories: () => scenario === 'paused' ? [{}] : [] });
+        const run = h.load('reviewNavigation.ts').withReviewNavigation;
+        const status = ['conflict', 'failed', 'cancelled'].includes(scenario) ? scenario : 'success';
+        const action = scenario === 'revert' ? 'revert' : 'keep';
+        const ref = scenario === 'last' ? 'c' : 'b';
+        const result = await run(h.tracker, filePath, async () => {
+            remaining = [{ blockId: 'fresh-a', startLine: 2 }, { blockId: 'fresh-c', startLine: 5 }];
+            token = { ...reviewToken, [action === 'keep' ? 'baselineRevision' : 'currentRevision']: 'replacement' };
+            if (scenario === 'noop') { token = reviewToken; }
+            if (scenario === 'epoch') { token.epoch++; }
+            if (scenario === 'dirty') { document.isDirty = true; }
+            if (scenario === 'newer') { token.currentRevision = 'later change'; }
+            if (scenario === 'disabled-during') { config.autoRevealNextChange = false; }
+            if (scenario === 'moved') { moved({ textEditor: editor, kind: 2 }); }
+            if (scenario.endsWith('-tab')) {
+                changedTabs({ opened: [], changed: [{ isActive: true, group: { isActive: scenario === 'active-tab' } }] });
+            }
+            if (scenario.startsWith('switched')) {
+                h.vscode.window.activeTextEditor = {}; changedEditor();
+                if (scenario === 'switched-back') { h.vscode.window.activeTextEditor = editor; changedEditor(); }
+            }
+            if (['no-more','cross-file'].includes(scenario)) { current = undefined; remaining = []; }
+            if (inline) {
+                setImmediate(() => {
+                    if (scenario === 'inline-stale') { token = { ...token, baselineRevision: 'another Keep' }; }
+                    text = inlineView.content;
+                    document.version++;
+                    changedDoc?.({ document });
+                });
+            }
+            return { status, filePath };
+        }, scenario === 'webview' ? undefined : { ref, action, token: reviewToken });
+        assert.equal(result.status, status);
+        const destination = { keep: 4, revert: 4, last: 1, inline: 5, 'background-tab': 4 }[scenario];
+        assert.equal(reveal.length, destination === undefined ? 0 : 1);
+        if (destination !== undefined) { assert.equal(editor.selection.start.line, destination); }
+        assert.equal(h.commands.length, scenario === 'cross-file' ? 1 : 0);
+        if (h.commands.length) { assert.equal(h.commands[0][1], other.filePath); }
+        assert.equal(changedEditor, undefined);
+        assert.equal(moved, undefined);
+        assert.equal(changedDoc, undefined);
+        assert.equal(changedTabs, undefined);
+    });
+}
+
+await test('ISSUE-103 source CodeLens navigation keeps the adjacent block as the target', () => {
+    const h = harness();
+    h.tracker.getChangeBlocks = () => [6, 37, 71].map(startLine => ({ startLine, blockId: `b${startLine}` }));
+    const provider = new (h.load('codeLensProvider.ts').DiffCodeLensProvider)(h.tracker, {});
+    const source = { uri: { scheme: 'file', fsPath: filePath }, version: 1 };
+    const lenses = provider.provideCodeLenses(source, {});
+    const jumps = lenses.filter(lens => lens.command.command === 'diffTracker.goToBlock');
+    assert.deepEqual(Array.from(jumps, lens =>
+        [lens.range.args[0] + 1, lens.command.title, ...lens.command.arguments]), [
+        [6, '↓ Next', filePath, 'b37'], [37, '↑ Previous', filePath, 'b6'],
+        [37, '↓ Next', filePath, 'b71'], [71, '↑ Previous', filePath, 'b37']
+    ]);
+    provider.dispose();
+});
+
+await test('ISSUE-103 read-only inline lenses use visible rows and refuse a stale projection', () => {
+    const h = harness();
+    const target = path.resolve('sample.txt');
+    const content = 'fixed\nold\nnew\nunchanged\nremoved\nend';
+    let view = { content, lineTypes: ['unchanged', 'deleted', 'added', 'unchanged', 'deleted', 'unchanged'] };
+    let token = { ...reviewToken, filePath: target };
+    Object.assign(h.tracker, { getReviewToken: () => token, getInlineView: () => view,
+        getTrackedChange: () => ({ filePath: target, reviewKind: 'text', isDeleted: false }),
+        getChangeBlocks: () => [{ blockId: 'first', startLine: 2 }, { blockId: 'second', startLine: 4 }] });
+    h.vscode.OverviewRulerLane = { Left: 1 };
+    h.vscode.Uri.parse = value => value;
+    h.vscode.window.tabGroups = { all: [] };
+    h.vscode.window.createTextEditorDecorationType = () => ({ dispose() {} });
+    const decorations = new (h.load('decorationManager.ts').DecorationManager)(h.tracker);
+    const provider = new (h.load('codeLensProvider.ts').DiffCodeLensProvider)(h.tracker, decorations);
+    const doc = { uri: { scheme: 'diff-tracker-inline', fsPath: path.resolve('(Diff) sample.txt') }, getText: () => content,
+        lineAt: row => ({ text: content.split('\n')[row] }), lineCount: 6, version: 1 };
+    const editor = { document: doc, setDecorations() {} };
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0, 'wait for the styled projection');
+    decorations.updateDecorations(editor);
+    const lenses = provider.provideCodeLenses(doc, {});
+    const keep = lenses.filter(lens => lens.command.command === 'diffTracker.keepBlock');
+    assert.deepEqual(Array.from(keep, lens => lens.range.args[0]), [1, 4]);
+    assert.ok(keep.every(lens => lens.command.arguments[0] === target && lens.command.arguments.at(-1) === token));
+    assert.equal(lenses.filter(lens => lens.command.command === 'diffTracker.revertBlock').length, 2);
+    view = { content, lineTypes: ['unchanged', 'unchanged', 'added', 'unchanged', 'deleted', 'unchanged'] };
+    token = { ...token, currentRevision: 'same rendered text with a different removal' };
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    decorations.updateDecorations(editor);
+    const refreshed = provider.provideCodeLenses(doc, {});
+    assert.equal(refreshed.length, 4);
+    assert.ok(refreshed.every(lens => lens.command.arguments.at(-1) === token));
+    doc.version++;
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    decorations.updateDecorations(editor);
+    view.content = 'later projection';
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    h.tracker.getIsRecording = () => false;
+    view.content = content;
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    provider.dispose();
+    decorations.dispose();
+});
+
 for(const scenario of ['success','disabled','failed','conflict','cancelled','remaining','switch','switch-back','paused','last']) {
     await test(`auto-next navigation ${scenario}`,async()=>{
         const h=harness(null);h.state.configuration.autoOpenNextPendingFile=scenario!=='disabled';
@@ -2743,7 +3283,8 @@ await test('auto-next cancels after opening and closing an active webview tab',a
     h.vscode.window.activeTextEditor=undefined;
     h.vscode.window.onDidChangeActiveTextEditor=()=>({dispose(){}});
     let tabListener;const original={isActive:true};const other={isActive:true};
-    const group={activeTab:original};
+    const group={activeTab:original,isActive:true};
+    original.group=other.group=group;
     h.vscode.window.tabGroups={activeTabGroup:group,
         onDidChangeTabs:fn=>{tabListener=fn;return{dispose(){}};},onDidChangeTabGroups:()=>({dispose(){}})};
     let changes=[{filePath:'/a'},{filePath:'/b'}];

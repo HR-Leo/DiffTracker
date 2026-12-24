@@ -49,6 +49,7 @@ class Element {
     value = '';
     checked = false;
     textContent = '';
+    parentElement = { querySelector: () => new Element() };
     classList = { toggle() {} };
     get innerHTML(){return this.html??'';}
     set innerHTML(value){this.html=value;this.children=[];}
@@ -103,8 +104,10 @@ function diffDOM(html) {
     };
     const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length,1,'file content cannot inject another script');
-    vm.runInNewContext(scripts[0][1],{
-        document:{getElementById:element,createElement:()=>new Element()},
+    const context={
+        document:{getElementById:element,createElement:()=>new Element(),
+            addEventListener:(name,listener)=>{listeners[name]=listener;}},
+        ResizeObserver:class {observe(){}},
         window:{
             PierreDiffs:{
                 parseDiffFromFile:(before,after)=>{captured.push([before.contents,after.contents]);return {hunks:[]};},
@@ -119,7 +122,9 @@ function diffDOM(html) {
         },
         acquireVsCodeApi:()=>({postMessage(){}}),
         console:{debug(){},warn(){}}
-    });
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(repo,'webview/currentTextEditor.js'),'utf8'),context);
+    vm.runInNewContext(scripts[0][1],context);
     return {element,captured,shadowLabels,observers,receive:data=>listeners.message({data})};
 }
 
@@ -136,6 +141,7 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
     const scopeHtml=scope.getHtmlContent();
     assert.match(scopeHtml,zh?/<html lang="zh-CN">/:/<html lang="en">/);
     assert.ok(scopeHtml.includes(zh?'保存并应用':'Save and Apply'));
+    assert.ok(scopeHtml.includes(zh?'规则模式下忽略的缓存目录':'Ignored cache directories in Rules'));
     assert.match(scopeHtml,/script-src example-source;/,'scope CSP stays unchanged');
     assert.match(scopeHtml,/value="wholeWorkspace"/,'primary protocol value stays unchanged');
     assert.equal(await scope.confirmScopeProposal({expansionReasons:['No path provided'],affectedReviewPaths:[dangerous]}),true);
@@ -151,6 +157,7 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
     assert.equal(helper.webviewReason('Restore did not complete: '+dangerous),zh?'恢复未完成：'+dangerous:'Restore did not complete: '+dangerous);
     const scopeUI=scopeDOM(scopeHtml);
     scopeUI.receive({command:'scopeStatus',requestVersion:'base',rawRequested:{mode:'rules',includes:[],excludes:[]}});
+    assert.equal(scopeUI.element('cache-directories').textContent,zh?'已关闭所有默认缓存排除':'No cache defaults enabled');
     assert.equal(scopeUI.element('draft-state').textContent,zh?'编辑器内容与已保存的范围请求一致。':'Editor matches the saved monitoring request.');
     const pending = {command:'scopeStatus', requestVersion:'base', rawRequested:{mode:'rules',includes:[],excludes:[]},
         requested:{ok:true,scopeRevision:'new'}, effective:{kind:'configured',scopeRevision:'old'},
@@ -186,6 +193,19 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
         currentStyle:'split',currentWrap:false,currentExpandAll:false,viewGeneration:0});
     const diffHtml=diff.getHtmlContent();
     assert.ok(diffHtml.includes(zh?'全部撤销':'Reject All'));
+    assert.ok(diffHtml.indexOf('id="btn-reject-all"') < diffHtml.indexOf('class="file-navigation"'));
+    assert.ok(diffHtml.includes(`id="btn-prev-file" disabled>${zh?'上一份':'Previous'}</button>`));
+    assert.ok(diffHtml.includes(`id="btn-next-file" disabled>${zh?'下一份':'Next'}</button>`));
+    assert.equal(h.load('l10n.ts').t('↑ Previous'),zh?'↑ 上一处':'↑ Previous');
+    assert.equal(h.load('l10n.ts').t('↓ Next'),zh?'↓ 下一处':'↓ Next');
+    assert.ok(diffHtml.includes(zh?'编辑当前文本':'Edit current'));
+    assert.ok(diffHtml.includes(zh?'双击当前行可原地编辑':'Double-click a current line to edit it here'));
+    assert.ok(diffHtml.includes(zh?'原始文本':'Original text'));
+    assert.equal(helper.webviewText('Resume editing'),zh?'继续编辑':'Resume editing');
+    assert.ok(diffHtml.includes(zh?'在编辑器中继续':'Continue in editor'));
+    assert.ok(diffHtml.includes(zh?'放弃草稿':'Discard draft'));
+    assert.equal(helper.webviewText('Previous change'),zh?'上一处':'Previous change');
+    assert.equal(helper.webviewText('Next change'),zh?'下一处':'Next change');
     assert.equal(diffHtml.includes(dangerous),false,'do not interpolate unescaped file contents');
     const diffUI=diffDOM(diffHtml);
     assert.equal(diffUI.element('btn-keep-all').textContent,zh?'全部保留':'Keep All');
