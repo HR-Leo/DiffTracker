@@ -22,6 +22,13 @@ export class TextEditorPolicy {
     private defaultSelectors(): string[] {
         if (this.selectors) { return this.selectors; }
         const patterns = new Set<string>();
+        // VS Code 1.144 moved media-preview into the workbench. Its selectors
+        // no longer appear in extensions.all. Older hosts can open SVG as text.
+        const [major, minor] = (vscode.version ?? '').split('.', 2).map(Number);
+        if (major > 1 || (major === 1 && minor >= 144)) {
+            const media = '*.{jpg,jpe,jpeg,png,bmp,gif,ico,webp,avif,svg,mp4,webm,mp3,wav,ogg,oga}';
+            for (const pattern of this.expand(media) ?? []) { patterns.add(pattern); }
+        }
         for (const extension of vscode.extensions?.all ?? []) {
             const contributions = extension.packageJSON?.contributes;
             for (const group of [contributions?.customEditors, contributions?.notebooks]) {

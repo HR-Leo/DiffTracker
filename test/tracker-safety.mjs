@@ -188,6 +188,7 @@ function document(p) {
     docs.push(doc); return doc;
 }
 const vscode = {
+    version: '1.80.2',
     extensions: { all: [] },
     EventEmitter: Emitter, Uri, Range, Position, WorkspaceEdit,
     ConfigurationTarget: { Global:1, Workspace:2, WorkspaceFolder:3 },
@@ -6683,6 +6684,35 @@ for (const route of ['scan','open','created','changed']) {
                 }
             }
         } finally { vscode.extensions = oldExtensions; }
+    });
+}
+for (const [version, builtin] of [['1.80.2', false], ['1.143.0', false], ['1.144.0', true], ['1.151.1', true]]) {
+    test(`ISSUE-102 media previews without extension selectors on VS Code ${version}`, async () => {
+        mixedResourceFixture = false;
+        const previousVersion = vscode.version;
+        const previousExtensions = vscode.extensions;
+        vscode.version = version;
+        vscode.extensions = { all: [] };
+        try {
+            const record = async (name, contents = '<svg/>\n') => {
+                const p = file(name);
+                fs.writeFileSync(p, contents);
+                await tracker.onExternalFileCreated(Uri.file(p));
+                return pending(p)?.reviewKind;
+            };
+            for (const name of ['vector.SVG', 'image.png', 'sound.oga', 'clip.webm']) {
+                assert.equal(await record(name), builtin ? undefined : 'text', name);
+            }
+            assert.equal(await record('vector.svg.txt'), 'text');
+            vscodeExcludes.editorAssociations = { '*.svg': 'default' };
+            assert.equal(await record('source.svg'), 'text');
+            vscodeExcludes.reviewableTextExtensions = ['.png'];
+            assert.equal(await record('source.png'), 'text');
+            assert.equal(await record('binary.png', Buffer.from([0, 1])), undefined);
+        } finally {
+            vscode.version = previousVersion;
+            vscode.extensions = previousExtensions;
+        }
     });
 }
 test('ISSUE-102 a user opt-out and a saved mixed session retain their old pending reviews after upgrade', async () => {
