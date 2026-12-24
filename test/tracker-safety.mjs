@@ -1,6 +1,7 @@
 import { englishL10n } from './english-l10n-fixture.mjs';
 import { registerEmptyWindowGit } from './empty-window-git.mjs';
 import { registerLargeFileReminders } from './large-file-reminders.mjs';
+import { symlinkSkipReason } from './symlink-probe.cjs';
 import { registerIssue41SelectedOpaque } from './issue41-selected-opaque.mjs';
 import { registerIssue41GitResume } from './issue41-git-resume.mjs';
 import { registerIssue41AckRecovery } from './issue41-ack-recovery.mjs';
@@ -266,17 +267,15 @@ if (realBoundedFileRead) {
 }
 const tests=[];
 function test(name,run) { tests.push({name,run}); }
-// Only an explicit capability probe may skip a case. Errors during the
-// actual replacement, tracker action or cleanup must still fail the test.
 class SymlinkUnavailable extends Error {}
-function requireSymlink(target, probe, type = 'file') {
-    try {
-        fs.symlinkSync(target, probe, type);
-    } catch (error) {
-        if (error.code !== 'EPERM' && error.code !== 'EACCES') { throw error; }
-        throw new SymlinkUnavailable(`${type} symlink creation denied: ${error.code}`);
+function requireSymlink(target, probe, type) {
+    const reason = symlinkSkipReason(target, probe, type);
+    if (reason) { throw new SymlinkUnavailable(reason); }
+}
+function requireWindowsSymlink(target, linkPath, type) {
+    if (process.platform === 'win32') {
+        requireSymlink(target, `${linkPath}.symlink-probe`, type);
     }
-    fs.unlinkSync(probe);
 }
 const succeeded = r => r===true || r?.status==='success';
 let tracker;
@@ -1423,7 +1422,11 @@ for(const symlink of [false,true]) test(`DT-03 ${symlink?'symlink escape':'outsi
     const outside=fs.mkdtempSync(path.join(os.tmpdir(),'difftracker-outside-'));
     try {
         const target=path.join(outside,'victim.m'); fs.writeFileSync(target,'outside user content');
-        const p=symlink?file('link.m'):target; if(symlink) fs.symlinkSync(target,p);
+        const p=symlink?file('link.m'):target;
+        if (symlink) {
+            requireWindowsSymlink(target, p);
+            fs.symlinkSync(target, p);
+        }
         tracker.fileSnapshots.set(p,'review baseline'); tracker.baselineExistingFiles.add(p);
         tracker.updateTrackedDiff(p,'outside user content'); const before={...counters};
         assert.equal(succeeded(await tracker.revertFile(p)),false); assert.equal(succeeded(await tracker.keepAllChangesInFile(p)),false);
@@ -2880,14 +2883,23 @@ for(const firstBlock of [false,true]) for(const secondBlock of [false,true]) tes
     assert.equal(tracker.getOriginalContent(p),'old\n');assert.ok(pending(p));assert.equal(tracker.getOriginalContent(q),'new\n');
 });
 for(const undo of [false,true]) for(const replacement of ['file','symlink']) test(`DT-09 exclusive creation preserves concurrent ${replacement} (undo=${undo})`,async()=>{
-    const p=file();seed(p,'baseline','reviewed');await scan(p);
+    const target=file();fs.writeFileSync(target,'external bytes');
+    const p=file();
+    if (replacement === 'symlink') { requireWindowsSymlink(target, p); }
+    seed(p,'baseline','reviewed');await scan(p);
     if(undo)await tracker.prepareRevertRecord([tracker.createFileRevertItem(p)]);
     fs.unlinkSync(p);await scan(p);
     if(undo){tracker.revertHistory[0].items[0].after={exists:false,content:''};}
     const gate=pause(p,'publish');const operation=undo?tracker.undoLastRevert():tracker.revertFile(p);await gate.entered;
-    const target=file();fs.writeFileSync(target,'external bytes');
-    if(replacement==='symlink')fs.symlinkSync(target,p);else fs.writeFileSync(p,'external bytes');
-    gate.release();const raw=await operation;const result=undo?raw.results[0]:raw;
+    let raw;
+    try {
+        if (replacement === 'symlink') { fs.symlinkSync(target, p); }
+        else { fs.writeFileSync(p, 'external bytes'); }
+    } finally {
+        gate.release();
+        raw = await operation;
+    }
+    const result=undo?raw.results[0]:raw;
     assert.equal(result.status,'conflict');assert.equal(disk(p),'external bytes');assert.equal(disk(target),'external bytes');
     if(undo)assert.equal(tracker.revertHistory.length,1);else assert.ok(pending(p));
 });
@@ -3031,7 +3043,9 @@ test('AUDIT-7 Undo verifies saved contents and retains recovery on save particip
     const result=await op;assert.equal(result.succeeded,0);assert.equal(tracker.revertHistory.length,1);assert.equal(disk(p),'save participant output');
 });
 test('AUDIT-8 replacement symlink within workspace cannot redirect Revert',async()=>{
-    const p=file(),q=file();seed(p,'base','edit');fs.writeFileSync(q,'edit');await scan(p);fs.unlinkSync(p);fs.symlinkSync(q,p);await scan(p);
+    const p=file(),q=file();seed(p,'base','edit');fs.writeFileSync(q,'edit');
+    requireWindowsSymlink(q, p);
+    await scan(p);fs.unlinkSync(p);fs.symlinkSync(q,p);await scan(p);
     assert.equal(succeeded(await tracker.revertFile(p)),false);assert.equal(disk(q),'edit');
 });
 for(const entry of ['file','block','batch']) for(const phase of ['rename','copy','afterDelete']) test(`AUDIT-3 Keep ${entry} revalidates Git at ${phase}`,async()=>{
@@ -3067,7 +3081,9 @@ for(const kind of ['submodule','worktree']) test(`AUDIT-2 parent rebuild leaves 
     assert.equal(JSON.stringify(tracker.revertHistory),history);assert.equal(tracker.getGitPauseReason(q),undefined);
 });
 for(const entry of ['block','batch','undo']) for(const directoryLink of [false,true]) test(`AUDIT-8 ${entry} rejects internal ${directoryLink?'directory':'file'} symlink`,async()=>{
-    const dir=file('dir');fs.mkdirSync(dir);const p=path.join(dir,'p'),q=file();seed(p,'base\n','edit\n');fs.writeFileSync(q,'edit\n');await scan(p);
+    const dir=file('dir');fs.mkdirSync(dir);const p=path.join(dir,'p'),q=file();seed(p,'base\n','edit\n');fs.writeFileSync(q,'edit\n');
+    if (!directoryLink) { requireWindowsSymlink(q, p); }
+    await scan(p);
     if(entry==='undo')assert.ok(succeeded(await tracker.revertFile(p)));
     const token=tracker.getReviewToken(p),id=tracker.getChangeBlocks(p)[0]?.blockId;
     if(directoryLink){fs.unlinkSync(p);fs.rmdirSync(dir);const target=file('target-dir');fs.mkdirSync(target);fs.writeFileSync(path.join(target,'p'),entry==='undo'?'base\n':'edit\n');fs.symlinkSync(target,dir,process.platform==='win32'?'junction':'dir');}
@@ -6076,7 +6092,7 @@ registerPR12BoundedInvariants({
 
 registerKeepCountSnapshot({ test, root, file, seed, scan, getTracker: () => tracker });
 
-registerLargeFileReminders({ test, Uri, DiffTracker, vscode, file, document, pause, getTracker: () => tracker,
+registerLargeFileReminders({ test, Uri, DiffTracker, vscode, file, document, pause, requireWindowsSymlink, getTracker: () => tracker,
     setTracker: value => { tracker = value; }, setListedFiles: value => { listedFiles = value; } });
 
 registerIssue41AckRecovery({
