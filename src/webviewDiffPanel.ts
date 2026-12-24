@@ -1,4 +1,5 @@
 import { displayFileName } from './utils/displayPath';
+import { pendingReviewPaths } from './utils/reviewOrder';
 import * as vscode from 'vscode';
 import { webviewLanguage, webviewText, webviewReason, webviewDictionary } from './utils/webviewL10n';
 import { ActionResult, ChangeBlock, DiffTracker, LargeFileReminderToken, OpaqueReviewToken, ReviewToken, TrackChangesEvent } from './diffTracker';
@@ -19,6 +20,8 @@ type WebviewInboundMessage = {
     command: string;
     requestId?: string;
     filePath?: string;
+    direction?: 'previous' | 'next';
+    targetPath?: string;
     reviewToken?: ReviewToken;
     opaqueReviewToken?: OpaqueReviewToken;
     largeFileReminderToken?: LargeFileReminderToken;
@@ -101,6 +104,8 @@ export class WebviewDiffPanel {
                 ]);
                 if (affectedFiles.has(this.filePath)) {
                     this.update(this.filePath);
+                } else if (affectedFiles.size) {
+                    this.sendNavigationUpdate();
                 }
             })
         );
@@ -177,6 +182,23 @@ export class WebviewDiffPanel {
         }
     }
 
+    private fileNavigation(changes = this.diffTracker.getTrackedChanges()) {
+        const paths = pendingReviewPaths(changes);
+        const index = paths.indexOf(this.filePath);
+        return {
+            previous: index > 0 ? paths[index - 1] : undefined,
+            next: index >= 0 ? paths[index + 1] : undefined
+        };
+    }
+
+    private sendNavigationUpdate(): void {
+        if (this.disposed) { return; }
+        void this.panel.webview.postMessage({
+            command: 'updateNavigation', filePath: this.filePath,
+            viewGeneration: this.viewGeneration, navigation: this.fileNavigation()
+        });
+    }
+
     private sendDataUpdate(): void {
         if (this.disposed) { return; }
         const trackedChanges = this.diffTracker.getTrackedChanges();
@@ -201,6 +223,7 @@ export class WebviewDiffPanel {
 
         this.panel.webview.postMessage({
             command: 'updateData',
+            navigation: this.fileNavigation(trackedChanges),
             filePath: this.filePath,
             viewGeneration: this.viewGeneration,
             reviewToken: this.diffTracker.getReviewToken(this.filePath),
@@ -233,6 +256,17 @@ export class WebviewDiffPanel {
 
     private async handleMessage(message: WebviewInboundMessage): Promise<void> {
         if (this.disposed) { return; }
+        if (message.command === 'navigateFile') {
+            if (message.viewGeneration !== this.viewGeneration || message.filePath !== this.filePath ||
+                this.activeRequest || (message.direction !== 'previous' && message.direction !== 'next')) { return; }
+            const target = this.fileNavigation()[message.direction];
+            if (!target || target !== message.targetPath) {
+                this.sendNavigationUpdate();
+                return;
+            }
+            this.update(target);
+            return;
+        }
         const mutationCommands: Record<string, string> = {
             revertBlock: 'diffTracker.revertBlock',
             keepBlock: 'diffTracker.keepBlock',
@@ -422,14 +456,16 @@ export class WebviewDiffPanel {
         }
         .toolbar {
             display: flex;
-            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
             padding: 8px 12px;
             background: var(--vscode-editorGroupHeader-tabsBackground, #252526);
             border-bottom: 1px solid var(--vscode-editorGroup-border, #444);
             flex-shrink: 0;
         }
         .toolbar button {
-            padding: 4px 12px;
+            padding: 4px 9px;
             background: var(--vscode-button-background, #0e639c);
             color: var(--vscode-button-foreground, #fff);
             border: none;
@@ -471,10 +507,34 @@ export class WebviewDiffPanel {
             flex: 1;
         }
         .toolbar .filename {
+            min-width: 0;
+            max-width: min(36vw, 40ch);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
             font-size: 13px;
             font-weight: 500;
             color: var(--vscode-foreground, #ccc);
             align-self: center;
+        }
+        .file-navigation { display: flex; gap: 2px; }
+        button:focus-visible, .hunk-actions:focus {
+            outline: 2px solid var(--vscode-focusBorder, #007acc);
+            outline-offset: 2px;
+        }
+        .hunk-actions .btn-prev-change, .hunk-actions .btn-next-change {
+            background: var(--vscode-button-secondaryBackground, #3a3d41);
+            color: var(--vscode-button-secondaryForeground, #ccc);
+        }
+        .hunk-actions button:not(:disabled):hover { filter: brightness(1.15); }
+        @media (max-width: 780px) {
+            .hunk-actions button .shortcut, .hunk-actions button .nav-label { display: none; }
+        }
+        @media (max-width: 620px) {
+            .toolbar { gap: 4px; padding: 6px; }
+            .toolbar button { padding-inline: 6px; }
+            .toolbar .filename { flex: 1; max-width: none; }
+            .toolbar .spacer { flex-basis: 100%; height: 0; }
         }
         #diff-container {
             flex: 1;
@@ -506,6 +566,7 @@ export class WebviewDiffPanel {
         /* Floating action buttons (Cursor-style) - right side of change block */
         .hunk-actions {
             position: absolute;
+            white-space: nowrap;
             right: 8px;
             top: 0;
             display: flex;
@@ -559,7 +620,11 @@ export class WebviewDiffPanel {
 </head>
 <body>
     <div class="toolbar">
-        <span class="filename">${escapedFileName}</span>
+        <div class="file-navigation">
+            <button id="btn-prev-file" class="secondary" disabled>← ${webviewText('Previous file')}</button>
+            <button id="btn-next-file" class="secondary" disabled>${webviewText('Next file')} →</button>
+        </div>
+        <span id="filename" class="filename" title="${escapedFileName}">${escapedFileName}</span>
         <div class="spacer"></div>
         <button id="btn-split" class="secondary">${webviewText('Split')}</button>
         <button id="btn-unified" class="secondary">${webviewText('Unified')}</button>
@@ -587,6 +652,9 @@ export class WebviewDiffPanel {
 
         const vscode = acquireVsCodeApi();
         const container = document.getElementById('diff-container');
+        const btnPrevFile = document.getElementById('btn-prev-file');
+        const btnNextFile = document.getElementById('btn-next-file');
+        const filename = document.getElementById('filename');
         const btnSplit = document.getElementById('btn-split');
         const btnUnified = document.getElementById('btn-unified');
         const btnWrap = document.getElementById('btn-wrap');
@@ -595,6 +663,8 @@ export class WebviewDiffPanel {
         const btnRejectAll = document.getElementById('btn-reject-all');
 
         let filePath = ${serializedFilePath};
+        let navigation = ${this.serializeForInlineScript(this.fileNavigation(trackedChanges))};
+        let currentRender;
         let viewGeneration = ${this.viewGeneration};
         let reviewToken = ${this.serializeForInlineScript(this.diffTracker.getReviewToken(this.filePath) ?? null)};
         let opaqueReviewToken = ${this.serializeForInlineScript(this.diffTracker.getOpaqueReviewToken(this.filePath) ?? null)};
@@ -672,7 +742,22 @@ export class WebviewDiffPanel {
             btnRejectAll.disabled = disabled;
         }
 
+        function updateNavigation() {
+            const locked = isMutationLocked() || !hasFileChange;
+            btnPrevFile.disabled = locked || !navigation.previous;
+            btnNextFile.disabled = locked || !navigation.next;
+            btnPrevFile.title = navigation.previous || t('Previous file');
+            btnNextFile.title = navigation.next || t('Next file');
+        }
+
+        function navigateFile(direction) {
+            const targetPath = navigation[direction];
+            if (!targetPath || isMutationLocked() || !hasFileChange) { return; }
+            vscode.postMessage({ command: 'navigateFile', direction, targetPath, filePath, viewGeneration });
+        }
+
         function updateToolbarMutationState() {
+            updateNavigation();
             const locked = isMutationLocked() || !hasFileChange;
             const textReady = !locked && !largeFileReminder && reviewKind === 'text' && !!reviewToken && !unavailableReason;
             const opaqueReady = !locked && !largeFileReminder && reviewKind === 'opaque' && !!opaqueReviewToken && !unavailableReason;
@@ -1027,6 +1112,30 @@ export class WebviewDiffPanel {
 
             wrapper.appendChild(revertBtn);
             wrapper.appendChild(keepBtn);
+            wrapper.tabIndex = -1;
+            const position = reviewed.positions.get(blockId);
+            if (position !== undefined) { wrapper.title = t('Change {0} of {1}', position + 1, reviewed.order.length); }
+            reviewed.controls.set(blockId, wrapper);
+            function addNavigation(step, name, label, arrow) {
+                const targetId = reviewed.order[position + step];
+                const button = document.createElement('button');
+                button.className = name;
+                button.title = label;
+                button.ariaLabel = label;
+                button.innerHTML = arrow + '<span class="nav-label">' + label + '</span>';
+                button.disabled = !targetId;
+                button.addEventListener('click', event => {
+                    event.stopPropagation();
+                    if (button.disabled || isMutationLocked() || currentRender !== reviewed) { return; }
+                    const target = reviewed.controls.get(targetId);
+                    if (!target || target.isConnected === false) { return; }
+                    target.scrollIntoView({ block: 'center', inline: 'nearest' });
+                    target.focus({ preventScroll: true });
+                });
+                wrapper.appendChild(button);
+            }
+            addNavigation(-1, 'btn-prev-change', t('Previous change'), '↑');
+            addNavigation(1, 'btn-next-change', t('Next change'), '↓');
             if (isMutationLocked() || pendingBlockActions.has(blockId)) {
                 setBlockWrapperBusy(wrapper, true);
             }
@@ -1061,7 +1170,13 @@ export class WebviewDiffPanel {
         function renderDiff(style) {
             rendererLabelObserver?.disconnect();
             rendererLabelObserver = undefined;
-            const reviewed = { filePath, viewGeneration, reviewToken, opaqueReviewToken };
+            const scrollTop = container.scrollTop;
+            const scrollLeft = container.scrollLeft;
+            fileDiffInstance?.cleanUp?.();
+            fileDiffInstance = null;
+            const reviewed = { filePath, viewGeneration, reviewToken, opaqueReviewToken,
+                order: [], positions: new Map(), controls: new Map() };
+            currentRender = reviewed;
             const sourceNotice = document.getElementById('source-note');
             sourceNotice.textContent = sourceNote;
             sourceNotice.hidden = !sourceNote;
@@ -1127,6 +1242,10 @@ export class WebviewDiffPanel {
             
             // Use diffTracker blocks for annotations
             const blockAnnotations = getBlockAnnotations(fileDiffMeta);
+            for (const { metadata } of blockAnnotations) {
+                reviewed.positions.set(metadata.blockId, reviewed.order.length);
+                reviewed.order.push(metadata.blockId);
+            }
             
             const annotationsToRender = blockAnnotations;
 
@@ -1138,7 +1257,7 @@ export class WebviewDiffPanel {
                 lineDiffType: 'word-alt',
                 hunkSeparators: 'line-info',
                 overflow: currentWrap ? 'wrap' : 'scroll',
-                unsafeCSS: '[data-code]{ padding-bottom: calc(1lh + var(--diffs-gap-block, 8px)) !important; } [data-annotation-content]{ overflow: visible !important; } [data-line]{ position: relative; }',
+                unsafeCSS: '[data-code]{ padding-bottom: calc(1lh + var(--diffs-gap-block, 8px)) !important; } [data-annotation-content]{ overflow: visible !important; min-height: 23px; } [data-line]{ position: relative; }',
                 expandUnchanged: currentExpandAll,
                 disableFileHeader: true,
                 renderAnnotation(annotation) {
@@ -1152,6 +1271,8 @@ export class WebviewDiffPanel {
                 containerWrapper: container,
             });
 
+            container.scrollTop = scrollTop;
+            container.scrollLeft = scrollLeft;
             localizeRendererLabels();
             btnSplit.classList.toggle('secondary', style !== 'split');
             btnUnified.classList.toggle('secondary', style !== 'unified');
@@ -1160,6 +1281,8 @@ export class WebviewDiffPanel {
             updateToolbarMutationState();
         }
 
+        btnPrevFile.addEventListener('click', () => navigateFile('previous'));
+        btnNextFile.addEventListener('click', () => navigateFile('next'));
         btnSplit.addEventListener('click', () => {
             renderDiff('split');
             vscode.postMessage({ command: 'setStyle', style: 'split' });
@@ -1191,6 +1314,10 @@ export class WebviewDiffPanel {
             const message = event.data;
             if (message.command === 'setTheme' && fileDiffInstance) {
                 fileDiffInstance.setThemeType(message.themeType);
+            } else if (message.command === 'updateNavigation') {
+                if (message.filePath !== filePath || message.viewGeneration !== viewGeneration) { return; }
+                navigation = message.navigation;
+                updateNavigation();
             } else if (message.command === 'actionAck') {
                 if (message.filePath !== filePath || message.viewGeneration !== viewGeneration) { return; }
                 const requestId = typeof message.requestId === 'string' ? message.requestId : undefined;
@@ -1239,6 +1366,8 @@ export class WebviewDiffPanel {
                 if (typeof message.viewGeneration !== 'number' || message.viewGeneration < viewGeneration) { return; }
                 const switchedView = message.viewGeneration !== viewGeneration;
                 viewGeneration = message.viewGeneration;
+                navigation = message.navigation || {};
+                if (switchedView) { container.scrollTop = 0; container.scrollLeft = 0; }
                 reviewToken = message.reviewToken;
                 opaqueReviewToken = message.opaqueReviewToken;
                 largeFileReminder = message.largeFileReminder;
@@ -1249,6 +1378,8 @@ export class WebviewDiffPanel {
                     filePath = message.filePath;
                 }
                 if (typeof message.fileName === 'string') {
+                    filename.textContent = message.fileName;
+                    filename.title = message.fileName;
                     oldFile.name = message.fileName;
                     newFile.name = message.fileName;
                 }

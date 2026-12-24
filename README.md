@@ -93,7 +93,7 @@ Code Diff Tracker uses the VS Code display language. Choose Simplified Chinese (
    - Side-by-Side Diff
    - WebView Diff
    - Native Review Snapshot
-6. In WebView Diff, use block-level **Undo/Keep** or file-level **Keep All/Reject All**.
+6. In WebView Diff, use **Previous file** and **Next file** to follow the sidebar order. Use **Previous change** and **Next change** on a block to move within the file. Navigation leaves files and review decisions untouched. Use **Undo/Keep** for a block or **Keep All/Reject All** for a file.
 7. Use **Revert File** / **Revert Text Changes** for eligible text, or **Acknowledge Read-only Change** for eligible opaque changes.
 8. Stop recording when you no longer want to track changes. Existing pending reviews keep the last captured content, including after reload; later edits, deletions and new files are not added. Keep/Revert still verify the actual file and editor, and refuse stale review without overwriting newer edits or refreshing the stopped snapshot. Start explicitly captures a new baseline and resumes recording.
 

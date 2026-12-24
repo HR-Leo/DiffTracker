@@ -186,6 +186,10 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
         currentStyle:'split',currentWrap:false,currentExpandAll:false,viewGeneration:0});
     const diffHtml=diff.getHtmlContent();
     assert.ok(diffHtml.includes(zh?'全部撤销':'Reject All'));
+    assert.ok(diffHtml.includes(zh?'上一份':'Previous file'));
+    assert.ok(diffHtml.includes(zh?'下一份':'Next file'));
+    assert.equal(helper.webviewText('Previous change'),zh?'上一处':'Previous change');
+    assert.equal(helper.webviewText('Next change'),zh?'下一处':'Next change');
     assert.equal(diffHtml.includes(dangerous),false,'do not interpolate unescaped file contents');
     const diffUI=diffDOM(diffHtml);
     assert.equal(diffUI.element('btn-keep-all').textContent,zh?'全部保留':'Keep All');

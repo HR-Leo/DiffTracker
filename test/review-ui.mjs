@@ -135,6 +135,8 @@ function runInline(html) {
         addEventListener(event, handler) { this.listeners[event] = handler; }
         appendChild(child) { this.children.push(child); }
         querySelectorAll() { return []; }
+        scrollIntoView(options) { this.scrolled = options; }
+        focus() { this.focused = true; }
     }
     const elements = new Map();
     const listeners = {};
@@ -143,8 +145,19 @@ function runInline(html) {
     const rendererOptions=[];
     const window = {
         PierreDiffs: {
-            FileDiff: class { constructor(options){rendererOptions.push(options);} render() { rendererCalls++; } cleanUp(){} },
-            parseDiffFromFile: () => ({ hunks: [] })
+            FileDiff: class {
+                constructor(options){this.options=options;rendererOptions.push(options);}
+                render({lineAnnotations, containerWrapper}) {
+                    rendererCalls++;
+                    for (const annotation of lineAnnotations) {
+                        containerWrapper.appendChild(this.options.renderAnnotation(annotation));
+                    }
+                }
+                cleanUp(){}
+            },
+            parseDiffFromFile: (before, after) => {
+                return { hunks: [], oldLines: before.contents.split('\n'), newLines: after.contents.split('\n') };
+            }
         },
         addEventListener: (event, handler) => { listeners[event] = handler; }
     };
@@ -174,6 +187,85 @@ async function test(name, fn) {
     await fn();
     count++;
     console.log(`PASS ${name}`);
+}
+
+await test('Webview previous and next use sidebar order, reject stale neighbors and only switch the panel', async () => {
+    const h = harness();
+    h.vscode.workspace.getWorkspaceFolder = () => ({ uri: {fsPath: '/workspace'}, name: 'project' });
+    const entries = ['/workspace/a.m', '/workspace/z/b.m', '/workspace/z/deeper/d.m', '/workspace/c.m'];
+    h.state.changes = entries.map(filePath => ({
+        filePath, fileName: path.basename(filePath), originalContent: 'base', currentContent: 'edit', changes: []
+    }));
+    const tree = new (h.load('diffTreeView.ts').DiffTreeDataProvider)(h.tracker);
+    const list = items => Array.from(items).flatMap(item => item.children ? list(item.children) : item.filePath ? [item.filePath] : []);
+    const paths = list(await tree.getChildren());
+    assert.deepEqual(paths, [entries[2],entries[1],entries[0],entries[3]]);
+    const panel = h.open(paths[0]), ui = runInline(h.state.createdPanels[0].webview.html);
+    const previous = ui.elements.get('btn-prev-file'), next = ui.elements.get('btn-next-file');
+    assert.equal(previous.disabled, true);
+    assert.equal(next.disabled, false);
+    ui.click('btn-next-file');
+    const first = ui.sent.at(-1);
+    await panel.handleMessage(first);
+    assert.equal(panel.filePath, paths[1]);
+    ui.receive(h.messages.at(-1));
+    assert.equal(ui.elements.get('filename').textContent, 'b.m');
+    assert.equal(previous.disabled, false);
+    await panel.handleMessage(first);
+    assert.equal(panel.filePath, paths[1], 'replayed action must not skip a file');
+    ui.click('btn-next-file');
+    h.state.changes = h.state.changes.filter(change => change.filePath !== paths[2]);
+    await panel.handleMessage(ui.sent.at(-1));
+    assert.equal(panel.filePath, paths[1], 'never retarget a stale click');
+    ui.receive(h.messages.at(-1));
+    ui.click('btn-next-file');
+    await panel.handleMessage(ui.sent.at(-1));
+    ui.receive(h.messages.at(-1));
+    assert.equal(panel.filePath, paths[3]);
+    assert.equal(next.disabled, true);
+    h.state.changes = h.state.changes.filter(change => change.filePath === paths[3]);
+    h.state.trackListeners[0]({changedFiles:[],removedFiles:paths.slice(0,2)});
+    ui.receive(h.messages.at(-1));
+    assert.equal(previous.disabled, true);
+    h.state.changes = [];
+    h.state.trackListeners[0]({changedFiles:[],removedFiles:[paths[3]]});
+    ui.receive(h.messages.at(-1));
+    assert.equal(next.disabled && previous.disabled, true);
+    assert.equal(h.commands.length, 0);
+    assert.equal(h.state.updates.length, 0);
+});
+
+for (const style of ['split','unified']) {
+    await test(`Webview ${style} moves between rendered changes only and invalidates detached controls`, () => {
+        const h = harness({filePath,fileName:'empty.m',originalContent:'a\nb\nc',currentContent:'A\nb\nC'});
+        h.panel.currentStyle = style;
+        h.tracker.getOriginalContent = () => 'a\nb\nc';
+        h.tracker.getChangeBlocks = () => [1,3].map((line, i) => ({
+            blockId:`block-${line}`,blockIndex:i,startLine:line,endLine:line,type:'modified',
+            changes:[{lineNumber:line,originalLineNumber:line}]
+        }));
+        const ui = runInline(h.panel.getHtmlContent());
+        const [first,last] = ui.elements.get('diff-container').children;
+        const button = (row, name) => row.children.find(child => child.className === name);
+        const next = button(first, 'btn-next-change');
+        assert.equal(button(first, 'btn-prev-change').disabled, true);
+        assert.equal(button(last, 'btn-next-change').disabled, true);
+        next.listeners.click({stopPropagation(){}});
+        assert.equal(last.scrolled.block, 'center');
+        assert.equal(last.focused, true);
+        assert.equal(ui.sent.length, 0);
+        last.scrolled = undefined;
+        const one = h.tracker.getChangeBlocks().slice(0,1);
+        h.tracker.getChangeBlocks = () => one;
+        h.panel.sendDataUpdate();
+        ui.receive(h.messages.at(-1));
+        next.listeners.click({stopPropagation(){}});
+        assert.equal(last.scrolled, undefined);
+        const only = ui.elements.get('diff-container').children[0];
+        assert.equal(button(only, 'btn-prev-change').disabled, true);
+        assert.equal(button(only, 'btn-next-change').disabled, true);
+        assert.deepEqual(ui.sent, []);
+    });
 }
 
 await test('SOURCE-PREFERENCE hides persisted source hints by default in tree and initial/incremental WebView',async()=>{

@@ -81,7 +81,7 @@ Code Diff Tracker 是一个 VS Code 扩展，用来记录本地工作区文件�
    - Original File
    - Split: Original | Webview
    - Native Review Snapshot
-6. 在 WebView Diff 中，可对每个变更块执行 `Undo / Keep`，或在文件级执行 `Keep All / Reject All`。
+6. 在 WebView Diff 顶部用 **上一份 / 下一份** 按侧栏顺序切换待审文件，在变更块中用 **上一处 / 下一处** 定位当前文件的其他变更。浏览不会保存文件或改变审阅状态。可逐块 **撤销 / 保留**，也可整文件 **全部保留 / 全部撤销**。
 7. `Code Diff Tracker: Clear Diffs` 在录制中会以当前工作区状态重建基线；停止录制后会清除已保存的基线和 Undo 历史，重载后仍保持停止。该命令不会修改工作区文件或未保存的缓冲区。
 
 `Code Diff Tracker: Recheck Observation Coverage` 可从命令面板或 Settings → Tools 执行。它适用于正在录制、基线已就绪的已配置范围：重装失效监听，并按原审阅基线进行一次有界核对，保留文本、不透明和未知待审状态。停止录制、存在待处理范围或恢复操作、编辑器有未保存修改时会拒绝执行。核对期间有文件活动、覆盖不受支持或资源超限时，覆盖缺口继续可见；解决原因后可重试。范围操作会自动完成本次必要核对；未解决的观察故障仍可通过 Recheck 按原基线重试：没有变化的文件不再作为 Unknown 显示；真正缺少原始内容的文件仍须在覆盖验证成功后单独确认 Reset。该命令不接受修改、不重建基线，也不写回工作区文件。
