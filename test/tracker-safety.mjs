@@ -34,8 +34,18 @@ fs.mkdirSync(path.join(root, 'case-probe'));
 const faults = new Map();
 const barriers = new Map();
 function deferred() { let resolve; const promise=new Promise(r=>{resolve=r;}); return {promise,resolve}; }
-function pause(p,operation) { const entered=deferred(),release=deferred(); barriers.set(`${p}:${operation}`,{entered,release}); return {entered:entered.promise,release:release.resolve}; }
-async function boundary(p,operation) { const key=`${p}:${operation}`, barrier=barriers.get(key); if(barrier){barriers.delete(key); barrier.entered.resolve(); await barrier.release.promise;} }
+function pause(p, operation, matches) {
+    const entered = deferred(), release = deferred();
+    barriers.set(`${p}:${operation}`, { entered, release, matches });
+    return { entered: entered.promise, release: release.resolve };
+}
+async function boundary(p, operation, bytes) {
+    const key = `${p}:${operation}`, barrier = barriers.get(key);
+    if (!barrier || (barrier.matches && !barrier.matches(bytes))) { return; }
+    barriers.delete(key);
+    barrier.entered.resolve();
+    await barrier.release.promise;
+}
 const policyNativeOpen=fs.promises.open;
 fs.promises.open=async(target,...args)=>{
     const handle=await policyNativeOpen(target,...args);
@@ -248,7 +258,7 @@ const vscode = {
             isWritableFileSystem: scheme => scheme === 'file',
             async stat(uri) { await boundary(uri.fsPath,'stat'); fault(uri.fsPath,'stat'); const stat=fs.statSync(uri.fsPath); return {type:stat.isDirectory()?2:1,permissions:fault(uri.fsPath,'permissions'),size:fault(uri.fsPath,'size')??stat.size,mtime:fault(uri.fsPath,'mtime')??stat.mtimeMs}; },
             async readFile(uri) { fault(uri.fsPath,'read'); const bytes=new Uint8Array(fs.readFileSync(uri.fsPath)); await boundary(uri.fsPath,'read'); return bytes; },
-            async writeFile(uri, bytes) { counters.write++; fault(uri.fsPath,'write'); await boundary(uri.fsPath,'write'); fs.writeFileSync(uri.fsPath,bytes); },
+            async writeFile(uri, bytes) { counters.write++; fault(uri.fsPath,'write'); await boundary(uri.fsPath,'write',bytes); fs.writeFileSync(uri.fsPath,bytes); },
             async createDirectory(uri) { fs.mkdirSync(uri.fsPath,{recursive:true}); },
             async delete(uri) { await boundary(uri.fsPath,'delete'); fault(uri.fsPath,'delete'); fs.rmSync(uri.fsPath); await boundary(uri.fsPath,'afterDelete'); },
             async rename(source, target, options) {

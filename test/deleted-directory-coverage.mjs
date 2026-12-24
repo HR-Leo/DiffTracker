@@ -917,6 +917,10 @@ export function registerDeletedDirectoryCoverage(h, fixture) {
         }});
         try{
             if(variant.startsWith('scoped-')){
+                // Scoped Recheck refuses an active read instead of draining it.
+                // Finish the fixture edit before injecting the deferred event.
+                await waitUntil(() => tracker.getTrackedChange(file)?.currentContent === 'retained pending edit' &&
+                    !tracker.externalChangeTimers.has(file) && tracker.activeExternalOperations.size === 0);
                 tracker.setCoverageGap(root,{targetKind:'subtree',reasonCode:'scope-recheck-incomplete',
                     reason:'Synthetic operation recovery',scopeOperationRevision:scope.scopeRevision});
             }
