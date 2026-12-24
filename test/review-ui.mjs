@@ -1035,6 +1035,28 @@ function connectScopeEditor(h) {
     return {...ui,action:()=>lastAction};
 }
 
+await test('ISSUE-71 visible cache preferences are separate from an unsaved monitoring draft', async () => {
+    const h = monitoringScopeCommandHarness();
+    await h.run('manageMonitoringScope');
+    const panel = h.WatchExcludePanel.currentPanel;
+    const ui = connectScopeEditor(h);
+    const list = ui.elements.get('cache-directories');
+    assert.match(list.textContent, /__pycache__\//);
+    assert.match(list.textContent, /\.pytest_cache\//);
+    ui.input('includes', '[{"scope":"all","path":"src/__pycache__/manual.txt"}]');
+    const draft = ui.state();
+    ui.click('edit-cache-directories');
+    assert.equal(h.commands.at(-1)[0], 'workbench.action.openSettings');
+    assert.equal(h.commands.at(-1)[1], '@id:diffTracker.ignoredCacheDirectories');
+    assert.deepEqual(h.state.updates, []);
+    h.state.configuration.ignoredCacheDirectories = [];
+    await panel.postStatus();
+    assert.equal(list.textContent, 'No cache defaults enabled');
+    assert.deepEqual(ui.state(), draft);
+    assert.equal(h.state.applies, 0);
+    panel.dispose();
+});
+
 await test('LIFECYCLE-DIAGNOSTICS legacy compatibility, rule review and uncommitted migration have distinct status',async()=>{
     const h=monitoringScopeCommandHarness(),roots=h.tracker.getEffectiveMonitoringScope().roots;
     assert.equal(h.controller.getStatus().migration.stage,'configured');

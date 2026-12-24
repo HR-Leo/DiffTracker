@@ -149,6 +149,8 @@ Agent 读取指定的批注文件，在当前源码中核对 `anchor.originalTex
 - 范围准备有容量和工作量限制。失败、取消或超限时保留上一有效范围和待审证据；首次准备未完成时不显示 Ready。无法可靠建立监听的组合显示缺口或暂停。
 - include 使用字面的工作区相对路径；新结构化 exclude 使用不支持 `!` 否定的受限 `.gitignore` 风格模式。旧字符串规则应通过迁移预览处理，不能静默改写。
 
+**规则模式** 默认忽略任意层级的 `__pycache__`、`.pytest_cache`、`.mypy_cache`、`.ruff_cache` 目录，同名普通文件不受影响。在 **管理监控范围 → 在设置中编辑缓存目录** 中，可逐项移除目录名，也可以把 `diffTracker.ignoredCacheDirectories` 设为 `[]` 全部关闭。显式包含可以纳入指定路径，显式排除仍优先。已有待审修改继续保留。全工作区模式和旧版兼容模式不使用这份列表。
+
 在 **Exclude by extension** 勾选常用后缀，或输入自定义后缀（如 `.csv`、`.tar.gz`）。操作只修改当前草稿中适用于所有根目录的 `**/*.后缀` 规则；根目录专属规则和其他模式保持不变。规则也匹配同名后缀的文件夹及其内容。用 **Save and Apply** 生效；这与按内容判断的 **Only record reviewable text** 无关。
 
 录制期间，新建、移入和重命名目录会自动完成有界的观察核验。文件或文件夹排除、**Save and Apply**、**Restore Effective Scope Configuration** 各发起一次操作即可接续必要核验；需要确认时合并为一次提示。取消保留草稿和审阅。若设置已提交而核验未完成，保留有效排除并明确显示部分完成；无关的覆盖问题单独列出。已停止的会话保持停止。
@@ -280,6 +282,7 @@ code --install-extension lengmh.code-diff-tracker
 | `diffTracker.webviewExpandUnchanged` | `false` | 新建 WebView 面板时是否展开全部未改动的上下文行 |
 | `diffTracker.openWebviewBeside` | `false` | 是否将 WebView Diff 打开到旁边的编辑器分组 |
 | `diffTracker.watchExclude` | `[]` | 不支持 `!` 否定的结构化显式排除；旧字符串规则在迁移前保留兼容语义 |
+| `diffTracker.ignoredCacheDirectories` | `["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]` | 规则模式下默认忽略的缓存目录名 |
 | `diffTracker.onlyRecordReviewableText` | `true` | 新文件默认只记录由文本编辑器打开、可写且可安全审阅的文本 |
 | `diffTracker.reviewableTextExtensions` | `[]` | 仅文本模式下额外允许的文本后缀，例如 `.svg` |
 | `diffTracker.autoRevealNextChange` | `false` | 行内保留或撤销一块后，定位到本文件下一处待审修改 |

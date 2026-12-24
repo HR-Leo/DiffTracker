@@ -105,6 +105,7 @@
   "setting.autoStartRecording.description": "新工作区没有已保存的会话时自动开始记录。已停止的会话保持停止，活跃会话正常恢复。",
   "setting.onlyRecordReviewableText.description": "新文件默认只记录由 VS Code 文本编辑器打开、可写且可安全审阅的文本。保留已有待审项。此前跳过的文件需要明确建立基线后才能审阅。",
   "setting.reviewableTextExtensions.description": "仅文本模式下，额外将这些后缀的文件作为文本记录，例如 .svg。即使默认使用专用编辑器，也可纳入。仍须为可写、大小符合限制的非二进制 UTF-8 文本。",
+  "setting.ignoredCacheDirectories.description": "在规则模式下忽略任意层级的这些缓存目录。可逐项移除，设为空列表即可全部关闭。显式纳入优先，全工作区模式不使用此设置。",
   "setting.autoOpenNextPendingFile.description": "单文件操作成功处理完该文件的待审变化后，若未切换编辑器，将打开下一个待审文件。批量操作不会自动跳转。",
   "setting.autoRevealNextChange.description": "行内保留或撤销单个变更块后，自动定位到同一编辑器中的下一处待审变化。跨文件跳转由单独的设置控制。",
   "setting.defaultOpenMode.label.webview": "WebView 差异",

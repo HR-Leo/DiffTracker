@@ -98,6 +98,7 @@
   "setting.onlyTrackAutomatedChanges.description": "Track external and tagged automation changes. Editor changes without reliable source information remain visible for review; saving does not automatically accept them.",
   "setting.monitoringScope.description": "Requested monitoring scope for this workspace. Scope expansion requires local confirmation before it becomes effective.",
   "setting.monitoringScope.enum.rules": "Use ordinary ignore policy, with explicit DiffTracker includes/excludes applied by the monitoring-scope manager.",
+  "setting.ignoredCacheDirectories.description": "Ignore these cache directory names at any depth in Rules mode. Remove individual names or set an empty list to disable. Explicit DiffTracker includes take precedence. Whole Workspace ignores this setting.",
   "setting.monitoringScope.enum.wholeWorkspace": "Request monitoring of all monitorable workspace resources except explicit DiffTracker exclusions.",
   "setting.watchInclude.description": "Requested explicit workspace-relative paths to include. Folder-scoped entries require a unique workspace folder name.",
   "setting.nativeQuickDiff.description": "Opt in to the Code Diff Tracker Quick Diff provider. Its menu opens a read-only, version-bound Native Review snapshot; it does not apply unversioned Quick Diff hunks.",

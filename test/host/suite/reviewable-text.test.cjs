@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const cacheNames = ['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'];
 const defaults = [
     ['manuscript.tex', '\\section{Test}\n', true],
     ['references.bib', '@misc{sample}\n', true],
@@ -34,6 +35,11 @@ module.exports = async function reviewableTextHost() {
     const previous = config().inspect(key)?.globalValue;
     const extraKey = 'reviewableTextExtensions';
     const previousExtensions = config().inspect(extraKey)?.globalValue;
+    const cacheKey = 'ignoredCacheDirectories';
+    const previousCaches = config().inspect(cacheKey)?.globalValue;
+    const previousScope = config().inspect('monitoringScope')?.workspaceValue;
+    const files = vscode.workspace.getConfiguration('files', vscode.Uri.file(root));
+    const previousWatcherExclude = files.inspect('watcherExclude')?.workspaceValue;
     const fixture = name => path.join(root, name);
     const original = name => vscode.commands.executeCommand('diffTracker._testOriginalContent', vscode.Uri.file(fixture(name)).fsPath);
     const originalWarning = vscode.window.showWarningMessage;
@@ -53,8 +59,18 @@ module.exports = async function reviewableTextHost() {
     const writeBinary = bytes => fs.writeFileSync(binary, Buffer.from(bytes));
     try {
         assert.equal(previous, undefined, 'fresh profile must exercise the manifest default');
+        // A settings write during onStartupFinished invalidates the initial
+        // scope transaction. Prove the unconfigured scope before any writes.
+        await vscode.extensions.getExtension('lengmh.code-diff-tracker').activate();
+        const activated = (await readState()).effectiveMonitoringScope;
+        assert.equal(activated.mode, 'rules', `initial scope was ${activated.kind}`);
+        // As in the S4-A fixture, make every directory in this disposable
+        // workspace observable before testing Whole Workspace eligibility.
+        const visible = Object.fromEntries(Object.keys(files.get('watcherExclude', {})).map(pattern => [pattern, false]));
+        await files.update('watcherExclude', visible, vscode.ConfigurationTarget.Workspace);
         assert.equal(config().get(key), true);
         assert.deepEqual(config().get(extraKey), []);
+        assert.deepEqual(config().get(cacheKey), cacheNames);
         // Media Preview added SVG after the minimum supported release. Ask the
         // workbench itself, independently of the tracker's selector classifier.
         await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(fixture('vector.svg')));
@@ -65,13 +81,45 @@ module.exports = async function reviewableTextHost() {
         assert.ok(svgInput instanceof vscode.TabInputText || svgInput instanceof vscode.TabInputCustom);
         const svgText = svgInput instanceof vscode.TabInputText;
         await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-        await vscode.extensions.getExtension('lengmh.code-diff-tracker').activate();
         assert.equal(await vscode.commands.executeCommand('diffTracker.startRecording'), true);
         await until('Ready baseline', async () => (await readState()).baselineState === 'ready');
         assert.equal((await readState()).effectiveMonitoringScope.mode, 'rules');
         for (const [name, contents, eligible = svgText] of defaults) {
             assert.equal(await original(name), eligible ? contents : undefined, `default eligibility of ${name}`);
         }
+        // Check the two policies independently in the same fresh profile.
+        // Whole Workspace expands paths. The text-only filter still decides
+        // which new resources can enter review.
+        const setScope = async mode => {
+            // In this single-folder fixture settings.json is itself monitored.
+            // Finish the configuration change before installing the next watcher.
+            await vscode.commands.executeCommand('diffTracker.stopRecording');
+            await config().update('monitoringScope', mode, vscode.ConfigurationTarget.Workspace);
+            const applied = await vscode.commands.executeCommand('diffTracker._testApplyMonitoringScope',
+                { grantConsent: mode === 'wholeWorkspace' });
+            assert.equal(applied.status, 'applied', applied.reason);
+            assert.equal((await readState()).effectiveMonitoringScope.mode, mode);
+            assert.equal(await vscode.commands.executeCommand('diffTracker._testStartRecordingAfterPrechecks'), true);
+            await until('fresh baseline for ' + mode, async () => (await readState()).baselineState === 'ready');
+        };
+        await setScope('wholeWorkspace');
+        const wholeText = path.join('__pycache__', 'record.txt');
+        const wholeBinary = path.join('__pycache__', 'whole-binary.txt');
+        assert.equal(config().inspect(key)?.globalValue, undefined);
+        assert.equal(config().get(key), true);
+        assert.equal(await original(wholeText), 'cache fixture\n');
+        fs.writeFileSync(fixture(wholeBinary), Buffer.from([65, 0, 66]));
+        fs.writeFileSync(fixture(wholeText), 'eligible in whole workspace\n');
+        await until('whole-workspace text change in a Rules cache directory', async () =>
+            (await readState()).trackedChanges.some(c => c.filePath === vscode.Uri.file(fixture(wholeText)).fsPath &&
+                c.currentContent === 'eligible in whole workspace\n'));
+        assert.ok(!(await readState()).trackedChanges.some(c => c.filePath === vscode.Uri.file(fixture(wholeBinary)).fsPath));
+        fs.writeFileSync(fixture(wholeText), 'cache fixture\n');
+        await until('restored whole-workspace text', async () =>
+            !(await readState()).trackedChanges.some(c => c.filePath === vscode.Uri.file(fixture(wholeText)).fsPath));
+        await setScope('rules');
+        assert.equal(await original(wholeText), undefined);
+        console.log('PASS HOST REVIEWABLE TEXT Whole Workspace expands paths while the default text filter stays enabled');
         await config().update(extraKey, ['.svg', '.ipynb', '.txt'], vscode.ConfigurationTarget.Global);
         assert.equal(await vscode.commands.executeCommand('diffTracker._testClearDiffs'), true);
         assert.equal(await original('vector.svg'), '<svg/>\n');
@@ -83,6 +131,10 @@ module.exports = async function reviewableTextHost() {
         // Establish a fresh mixed-resource baseline for the cleanup dialog.
         await config().update(key, false, vscode.ConfigurationTarget.Global);
         assert.equal(await vscode.commands.executeCommand('diffTracker._testClearDiffs'), true);
+        for (const cache of cacheNames) {
+            assert.equal(await original(path.join(cache, 'record.txt')), undefined, cache);
+            fs.writeFileSync(fixture(path.join(cache, 'live.txt')), 'generated during recording\n');
+        }
         writeBinary([0, 2, 3]);
         fs.writeFileSync(text, 'pending text\n');
         await until('both review kinds', async () => {
@@ -114,11 +166,56 @@ module.exports = async function reviewableTextHost() {
             c => c.filePath === textPath && c.currentContent === 'observe later text\n'));
         assert.ok(!(await readState()).trackedChanges.some(c => c.filePath === binaryPath));
         console.log('PASS HOST REVIEWABLE TEXT setting command requests one confirmation and removes only approved unsupported reviews');
+
+        for (const cache of cacheNames) {
+            assert.equal(await original(path.join(cache, 'record.txt')), undefined, cache);
+            assert.equal(await original(path.join(cache, 'live.txt')), undefined, cache);
+            assert.ok(!(await readState()).trackedChanges.some(c => c.filePath.includes(`${path.sep}${cache}${path.sep}`)));
+        }
+        const policy = (await readState()).policyFingerprint;
+        await config().update(cacheKey, cacheNames.slice(1), vscode.ConfigurationTarget.Global);
+        await until('cache preference takes effect', async () => (await readState()).policyFingerprint !== policy);
+        const fresh = path.join('__pycache__', 'opted-in.txt');
+        fs.writeFileSync(fixture(fresh), 'new file while opted in\n');
+        await until('ordinary cache creation after opt-out without a reset', async () =>
+            (await readState()).trackedChanges.some(c => c.filePath === vscode.Uri.file(fixture(fresh)).fsPath &&
+                c.reviewKind === 'text' && c.currentContent === 'new file while opted in\n'));
+        assert.equal(await vscode.commands.executeCommand('diffTracker._testClearDiffs'), true);
+        assert.equal(await original(path.join('__pycache__', 'record.txt')), 'cache fixture\n');
+        assert.equal(await original(path.join('.pytest_cache', 'record.txt')), undefined);
+        const target = path.join('__pycache__', 'record.txt');
+        fs.writeFileSync(fixture(target), 'pending in cache\n');
+        await until('opted-in cache edit', async () => (await readState()).trackedChanges.some(
+            c => c.filePath === vscode.Uri.file(fixture(target)).fsPath && c.currentContent === 'pending in cache\n'));
+        await config().update(cacheKey, previousCaches, vscode.ConfigurationTarget.Global);
+        await until('default restored with retained pending cache review', async () =>
+            (await readState()).retainedReviewPaths.includes(vscode.Uri.file(fixture(target)).fsPath));
+        await until('clean cache baseline released', async () => await original(fresh) === undefined);
+        assert.equal(await original(target), 'cache fixture\n');
+        assert.equal(fs.readFileSync(fixture(target), 'utf8'), 'pending in cache\n');
+        const cachePath = vscode.Uri.file(fixture(target)).fsPath;
+        const token = (await readState()).reviewTokens.find(entry => entry.filePath === cachePath);
+        assert.ok(token);
+        const kept = await vscode.commands.executeCommand('diffTracker.keepAllBlocksInFile', cachePath, token);
+        assert.equal(kept.status, 'success', kept.reason);
+        assert.equal(await original(target), undefined);
+        assert.ok(!(await readState()).trackedChanges.some(c => c.filePath === cachePath));
+        const restored = await vscode.commands.executeCommand('diffTracker.undoLastKeep');
+        assert.equal(restored?.status, 'success', restored?.reason);
+        assert.equal(await original(target), 'cache fixture\n');
+        assert.ok((await readState()).retainedReviewPaths.includes(cachePath));
+        assert.equal(fs.readFileSync(fixture(target), 'utf8'), 'pending in cache\n');
+        console.log('PASS HOST CACHE Rules ignores four defaults, individual opt-out and pending review retention');
     } finally {
         vscode.window.showWarningMessage = originalWarning;
         await vscode.commands.executeCommand('diffTracker.stopRecording');
+        await files.update('watcherExclude', previousWatcherExclude, vscode.ConfigurationTarget.Workspace);
+        await config().update('monitoringScope', previousScope, vscode.ConfigurationTarget.Workspace);
         await config().update(key, previous, vscode.ConfigurationTarget.Global);
         await config().update(extraKey, previousExtensions, vscode.ConfigurationTarget.Global);
+        if (config().inspect(cacheKey)?.globalValue !== previousCaches) {
+            await config().update(cacheKey, previousCaches, vscode.ConfigurationTarget.Global);
+        }
         for (const [name] of defaults) { fs.rmSync(fixture(name), { force: true }); }
         fs.rmSync(binary, { force: true });
         fs.rmSync(text, { force: true });
@@ -128,6 +225,10 @@ module.exports = async function reviewableTextHost() {
 // The initial scope needs a probeable root. Creating inputs after activation
 // can also deliver delayed create events during the first Windows scan.
 module.exports.seedWorkspace = function seedWorkspace(root) {
+    for (const cache of cacheNames) {
+        fs.mkdirSync(path.join(root, cache), { recursive: true });
+        fs.writeFileSync(path.join(root, cache, 'record.txt'), 'cache fixture\n');
+    }
     fs.writeFileSync(path.join(root, 'reviewable-text-host.txt'), 'baseline\n');
     fs.writeFileSync(path.join(root, 'reviewable-text-host.pdf'), Buffer.from([0, 1]));
     for (const [name, contents] of defaults) { fs.writeFileSync(path.join(root, name), contents); }

@@ -146,6 +146,8 @@ Open **Settings → Tools → Manage Monitoring Scope**, or run **Code Diff Trac
 - Preparation is bounded. Failure, cancellation or capacity limits keep the previous effective scope and pending reviews; an unprepared workspace does not become Ready. Unsupported watcher combinations remain visibly limited or paused.
 - Includes are literal relative paths. New structured excludes use restricted `.gitignore`-style patterns without `!` negation. Use the manager's migration preview for legacy string rules; do not silently rewrite them.
 
+In **Rules**, the default cache list ignores directories named `__pycache__`, `.pytest_cache`, `.mypy_cache` and `.ruff_cache` at any depth. A regular file with one of these names remains eligible. In **Manage Monitoring Scope → Edit cache directories in Settings**, remove individual names or set `diffTracker.ignoredCacheDirectories` to `[]`. Explicit includes can admit individual paths, and explicit exclusions still win. Existing pending reviews are preserved. This list does not apply to **Whole Workspace** or legacy compatibility mode.
+
 Use **Exclude by extension** to check common suffixes or add your own (for example, `.csv` or `.tar.gz`). This edits the draft’s all-root `**/*.extension` rules without changing root-specific rules or other patterns. The same patterns also match folder names and exclude their contents. Use **Save and Apply** to make the changes effective. This is independent of the content-based **Only record reviewable text** setting.
 
 Directory creation, imports and renames automatically receive bounded observation verification while recording. File/folder exclusions, **Save and Apply**, and **Restore Effective Scope Configuration** each continue through their necessary verification from one action, with one combined confirmation when needed. Cancellation preserves drafts and reviews. If settings are committed but verification cannot finish, the exclusion stays effective and the result reports partial completion; independent coverage problems are listed separately. Stopped sessions remain stopped.
@@ -315,6 +317,7 @@ code --install-extension lengmh.code-diff-tracker
 | `diffTracker.webviewExpandUnchanged` | `false` | Expand all unchanged context lines in a new WebView panel |
 | `diffTracker.openWebviewBeside` | `false` | Open WebView diff in a side editor group instead of the current editor group |
 | `diffTracker.watchExclude` | `[]` | Structured explicit exclusions without `!` negation; legacy string entries retain compatibility until migration |
+| `diffTracker.ignoredCacheDirectories` | `["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]` | Directory names ignored by default in Rules mode |
 | `diffTracker.onlyRecordReviewableText` | `true` | Record new writable, supported text files that normally open in the text editor |
 | `diffTracker.reviewableTextExtensions` | `[]` | Allow additional text suffixes such as `.svg` in text-only mode |
 | `diffTracker.autoRevealNextChange` | `false` | After a single inline Keep or Revert, reveal the next pending block in this file |

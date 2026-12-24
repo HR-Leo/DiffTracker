@@ -186,6 +186,8 @@
   document.getElementById('discard-draft').addEventListener('click', () => submitAction('discardDraft'));
   document.getElementById('review-conflict').addEventListener('click', () => submitAction('reviewConflict'));
   document.getElementById('dismiss').addEventListener('click', () => vscode.postMessage({ command: 'dismissConsent' }));
+  document.getElementById('edit-cache-directories').addEventListener('click', () =>
+    vscode.postMessage({ command: 'editCacheDirectories' }));
   document.getElementById('test-btn').addEventListener('click', () => {
     testResult.textContent = t('Testing…');
     vscode.postMessage({ command: 'testPath', testPath: testInput.value.trim() });
@@ -214,6 +216,9 @@
       leaseId=undefined;setBusy(false);publishDraft();
     }
     if (message.command === 'scopeStatus') {
+      const cacheNames = message.ignoredCacheDirectories || [];
+      document.getElementById('cache-directories').textContent = cacheNames.length
+        ? cacheNames.map(name => name + '/').join('  ·  ') : t('No cache defaults enabled');
       currentVersion=message.requestVersion;
       currentRaw=message.rawRequested;
       currentRoots=message.requestRoots;

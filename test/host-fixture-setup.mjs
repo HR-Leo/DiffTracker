@@ -205,6 +205,7 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 assert.equal(fs.existsSync(path.join(workspace, 'watched.txt')), false, 'text-only workspace is isolated');
                 assert.equal(fs.readFileSync(path.join(workspace, 'manuscript.tex'), 'utf8'), '\\\\section{Test}\\n');
                 assert.deepEqual(fs.readFileSync(path.join(workspace, 'hidden-binary.txt')), Buffer.from([65, 0, 66]));
+                assert.equal(fs.readFileSync(path.join(workspace, '__pycache__', 'record.txt'), 'utf8'), 'cache fixture\\n');
                 assert.ok(options.launchArgs.some(value=>value.includes('text-only-user-data')),
                     'text-only confirmation needs a fresh host profile');
             } else if (phase === 'lifecycle-diagnostics') {

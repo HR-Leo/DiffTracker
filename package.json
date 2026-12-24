@@ -166,6 +166,17 @@
           "scope": "window",
           "description": "%setting.webviewExpandUnchanged.description%"
         },
+        "diffTracker.ignoredCacheDirectories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+          },
+          "uniqueItems": true,
+          "default": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
+          "scope": "window",
+          "description": "%setting.ignoredCacheDirectories.description%"
+        },
         "diffTracker.watchExclude": {
           "type": "array",
           "default": [],

@@ -136,6 +136,7 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
     const scopeHtml=scope.getHtmlContent();
     assert.match(scopeHtml,zh?/<html lang="zh-CN">/:/<html lang="en">/);
     assert.ok(scopeHtml.includes(zh?'保存并应用':'Save and Apply'));
+    assert.ok(scopeHtml.includes(zh?'规则模式下忽略的缓存目录':'Ignored cache directories in Rules'));
     assert.match(scopeHtml,/script-src example-source;/,'scope CSP stays unchanged');
     assert.match(scopeHtml,/value="wholeWorkspace"/,'primary protocol value stays unchanged');
     assert.equal(await scope.confirmScopeProposal({expansionReasons:['No path provided'],affectedReviewPaths:[dangerous]}),true);
@@ -151,6 +152,7 @@ for (const language of ['en','zh-cn','zh-Hans','fr']) test('WebView locale ' + l
     assert.equal(helper.webviewReason('Restore did not complete: '+dangerous),zh?'恢复未完成：'+dangerous:'Restore did not complete: '+dangerous);
     const scopeUI=scopeDOM(scopeHtml);
     scopeUI.receive({command:'scopeStatus',requestVersion:'base',rawRequested:{mode:'rules',includes:[],excludes:[]}});
+    assert.equal(scopeUI.element('cache-directories').textContent,zh?'已关闭所有默认缓存排除':'No cache defaults enabled');
     assert.equal(scopeUI.element('draft-state').textContent,zh?'编辑器内容与已保存的范围请求一致。':'Editor matches the saved monitoring request.');
     const pending = {command:'scopeStatus', requestVersion:'base', rawRequested:{mode:'rules',includes:[],excludes:[]},
         requested:{ok:true,scopeRevision:'new'}, effective:{kind:'configured',scopeRevision:'old'},

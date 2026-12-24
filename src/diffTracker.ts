@@ -2,6 +2,7 @@ import { localizeReason } from './l10n';
 import * as vscode from 'vscode';
 import { displayFileName } from './utils/displayPath';
 import { TextEditorPolicy } from './utils/textEditorPolicy';
+import { ignoredCacheDirectories, isInCacheDirectory } from './utils/cacheDirectories';
 import * as Diff from 'diff';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -1189,6 +1190,7 @@ export class DiffTracker {
     private readonly maxRevertHistory = 10;
     private nextRevertRecordId = 1;
     private revertHistory: PersistedRevertRecord[] = [];
+    private activeKeep?: ReviewToken;
     private lastKeep?: KeptReview;
     private readonly undoKeepChanged = new vscode.EventEmitter<string | undefined>();
     public readonly onDidChangeUndoKeep = this.undoKeepChanged.event;
@@ -1268,7 +1270,9 @@ export class DiffTracker {
                 const watcherCoverageChanged = e.affectsConfiguration('files.watcherExclude');
                 const ordinaryExcludeChanged =
                     e.affectsConfiguration('search.exclude') ||
-                    e.affectsConfiguration('files.exclude');
+                    e.affectsConfiguration('files.exclude') ||
+                    (this.effectiveMonitoringScope.kind === 'configured' && this.effectiveMonitoringScope.mode === 'rules' &&
+                        e.affectsConfiguration('diffTracker.ignoredCacheDirectories'));
                 if (automationPolicyChanged || legacyWatchPolicyChanged ||
                     watcherCoverageChanged || ordinaryExcludeChanged) {
                     if (this.archiveRestoreTask) { this.archiveRestorePolicyChanged = true; }
@@ -1580,6 +1584,7 @@ export class DiffTracker {
             this.externalWatcherEnabled = false;
         }
         if (state.isRecording || failOnActivity) {
+            if (observeForReconciliation) { this.reconcileCacheBaselines(true); }
             await this.rebuildTrackedChangesFromSnapshots();
         }
         if (!this.isCurrentEpoch(epoch)) { return 'blocked'; }
@@ -5776,6 +5781,9 @@ export class DiffTracker {
 
     private releaseRetainedReviewBaseline(filePath: string): void {
         if (!this.retainedReviewPaths.has(filePath) || this.trackedChanges.has(filePath)) { return; }
+        // A concurrent ignore refresh can see the candidate as clean while Keep
+        // still needs its bytes for rollback or the final comparison with disk.
+        if (this.activeKeep?.filePath === filePath && this.isCurrentEpoch(this.activeKeep.epoch)) { return; }
         this.releaseScopeBaselineData(filePath);
         this.schedulePersistState();
     }
@@ -8551,6 +8559,7 @@ export class DiffTracker {
         // persistence barrier and deadlock Apply before its capture phase.
         if (this.baselineTransaction || !this.isRecording || (!changed && this.pendingImportedDirectoryReconciliation.size === 0) || previousMatchers.size === 0 ||
             this.restoringEpoch !== undefined || this.baselineBuilding || !this.snapshotInitialized) { return; }
+        if (changed) { this.reconcileCacheBaselines(false); }
         const restored = [...this.pendingImportedDirectoryReconciliation];
         const restoredMarkers = new Set(restored.filter(directory =>
             this.isImportedDirectoryCoverageGap(this.coverageGaps.get(path.resolve(directory)))
@@ -9424,6 +9433,7 @@ export class DiffTracker {
             : [];
         const basePatterns = [
             ...this.getDefaultExcludePatterns(),
+            ...(configured?.mode === 'rules' ? ignoredCacheDirectories().map(name => `${name}/`) : []),
             ...this.getVsCodeExcludePatterns(folder.uri),
             ...watchExcludes
         ];
@@ -9823,7 +9833,9 @@ export class DiffTracker {
                     ? 'Explicit DiffTracker inclusion overrides ordinary ignore policy'
                     : decision.source === 'wholeWorkspace'
                         ? 'Whole Workspace target scope'
-                        : decision.monitored ? 'Not ignored' : 'Matched ordinary ignore policy';
+                        : decision.monitored ? 'Not ignored'
+                        : isInCacheDirectory(relPath, ignoredCacheDirectories()) ? 'Matched a Rules cache directory'
+                        : 'Matched ordinary ignore policy';
             return { ignored: !decision.monitored, reason };
         }
         return { ignored: ordinaryIgnored, reason: ordinaryIgnored ? 'Matched legacy ignore rules' : 'Not ignored' };
@@ -9913,6 +9925,41 @@ export class DiffTracker {
         this.retainedReviewPaths.add(filePath);
         this.markFileUnavailable(filePath, this.rootIdentityUnavailableReason);
         return true;
+    }
+
+    private reconcileCacheBaselines(restoring: boolean): void {
+        const scope = this.effectiveMonitoringScope;
+        if (scope.kind !== 'configured' || scope.mode !== 'rules') { return; }
+        const names = ignoredCacheDirectories();
+        if (!names.length) { return; }
+        // Reload has only before-images until it reconstructs the reviews. A
+        // live policy change already knows which paths are pending. Retaining
+        // a clean snapshot here would import ignored writes on the next reload.
+        let released = false;
+        for (const paths of [this.fileSnapshots.keys(), this.opaqueBaselineFiles.keys(),
+            this.unresolvedBaselineFiles.keys(), this.largeFileReminders.keys()]) {
+            for (const filePath of paths) {
+                if (this.retainedReviewPaths.has(filePath)) { continue; }
+                const uri = vscode.Uri.file(filePath);
+                const folder = vscode.workspace.getWorkspaceFolder(uri);
+                if (!folder || folder.uri.scheme !== 'file') { continue; }
+                const relative = this.toPosixPath(path.relative(folder.uri.fsPath, filePath));
+                if (!isInCacheDirectory(relative, names) || this.pendingScopeExplicitlyExcludes(uri) ||
+                    !this.isPathIgnored(uri, false, false, false)) { continue; }
+                const decision = evaluateConfiguredScope(scope, this.workspaceRootIdentityForFolder(folder), relative, false);
+                if (decision.source !== 'ordinaryPolicy') { continue; }
+                if (restoring || this.trackedChanges.has(filePath) || this.hasDirtyDocument(filePath) ||
+                    this.pendingExternalChanges.has(filePath) || this.pendingWriteFiles.has(filePath) ||
+                    this.coverageGaps.get(filePath)?.file || this.unresolvedBaselineFiles.has(filePath)) {
+                    this.retainedReviewPaths.add(filePath);
+                } else {
+                    this.releaseScopeBaselineData(filePath);
+                    if (this.lastKeep?.review.filePath === filePath) { this.setUndoKeep(undefined); }
+                    released = true;
+                }
+            }
+        }
+        if (released) { this.schedulePersistState(); }
     }
 
     private pruneIgnoredTrackedChanges(): void {
@@ -15295,7 +15342,16 @@ export class DiffTracker {
         const retained = this.retainedReviewPaths.has(filePath);
         const { scopeRevision } = this.effectiveMonitoringScope;
         const policy = this.ignorePolicyRevision;
-        const result = await action();
+        // Recovery actions are serialized. Only the path being accepted needs
+        // to defer release, and only until its final refresh or rollback ends.
+        this.activeKeep = review;
+        let result: ActionResult;
+        try {
+            result = await action();
+        } finally {
+            this.activeKeep = undefined;
+            if (this.isCurrentEpoch(review.epoch)) { this.releaseRetainedReviewBaseline(filePath); }
+        }
         const accepted = this.fileSnapshots.get(filePath);
         const released = retained && accepted === undefined && !this.trackedChanges.has(filePath) &&
             this.ignorePolicyRevision === policy && this.isPathIgnored(vscode.Uri.file(filePath));
