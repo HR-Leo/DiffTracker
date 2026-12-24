@@ -66,7 +66,7 @@ function harness(change = { filePath, fileName: 'empty.m', originalContent: '', 
         const module = { exports: {} };
         cache.set(filename, module.exports);
         vm.runInNewContext(output, {
-            module, exports: module.exports, process, console, setTimeout, clearTimeout,
+            module, exports: module.exports, process, console, Buffer, setTimeout, clearTimeout,
             require: name => name === 'vscode' ? vscode
                 : name.startsWith('.') ? load(path.relative(path.resolve('src'), path.resolve(path.dirname(filename), name + '.ts')))
                 : require(name)
@@ -2449,6 +2449,20 @@ for(const workspaceValue of [true,false,undefined]) await test(`SOURCE-PREFERENC
     if(workspaceValue!==undefined){assert.equal(global.enableSourceTracking,false,'a workspace override does not change the global preference');}
     provider.dispose();
 });
+await test('ISSUE-103 navigation toggles update workspace overrides and keep the two choices independent', async () => {
+    const h = harness();
+    const workspace = { autoRevealNextChange: true, autoOpenNextPendingFile: false };
+    h.state.configuration = h.state.workspaceConfiguration = workspace;
+    const provider = new (h.load('settingsTreeView.ts').SettingsTreeDataProvider)();
+    const recording = provider.getChildren().find(row => row.label === 'Recording');
+    const items = provider.getChildren(recording);
+    assert.equal(items.find(row => row.settingKey === 'autoRevealNextChange').isEnabled, true);
+    assert.equal(items.find(row => row.settingKey === 'autoOpenNextPendingFile').isEnabled, false);
+    await provider.toggleSetting('autoRevealNextChange');
+    await provider.toggleSetting('autoOpenNextPendingFile');
+    assert.deepEqual(h.state.updates, [['autoRevealNextChange', false, 2], ['autoOpenNextPendingFile', true, 2]]);
+    provider.dispose();
+});
 await test('settings tree shows the selected Native Review label',()=>{
     const h=harness();h.state.configuration={defaultOpenMode:'nativeReview'};
     const provider=new (h.load('settingsTreeView.ts').SettingsTreeDataProvider)();
@@ -2893,6 +2907,133 @@ for(const pattern of ['/plain/','/plain/*'])await test(`file exclusion is not co
     assert.equal(outcome.status,'saved');assert.ok(h.state.workspaceConfiguration.watchExclude.some(rule=>rule.pattern==='/plain'));
 });
 
+for (const scenario of ['keep', 'revert', 'last', 'inline', 'inline-stale', 'background-tab', 'active-tab', 'noop', 'disabled', 'disabled-during', 'conflict', 'failed',
+    'cancelled', 'switched', 'switched-back', 'moved', 'paused', 'dirty', 'epoch', 'newer', 'webview', 'no-more', 'cross-file']) {
+    await test(`ISSUE-103 inline navigation ${scenario}`, async () => {
+        const h = harness();
+        const config = h.state.configuration;
+        config.autoRevealNextChange = scenario !== 'disabled';
+        config.autoOpenNextPendingFile = scenario === 'cross-file';
+        const inline = scenario.startsWith('inline');
+        let changedEditor, moved, changedDoc, changedTabs;
+        const reveal = [];
+        let text = 'fresh text';
+        const document = { uri: { scheme: inline ? 'diff-tracker-inline' : 'file',
+            fsPath: inline ? path.join(path.dirname(filePath), '(Diff) ' + path.basename(filePath)) : filePath },
+            getText: () => text, isClosed: false, isDirty: false, lineCount: 10, version: 2 };
+        const editor = { document, revealRange: range => reveal.push(range) };
+        Object.assign(h.vscode, { Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+            Selection: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+            TextEditorRevealType: { InCenter: 1 }, TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2 } });
+        Object.assign(h.vscode.window, { activeTextEditor: editor,
+            tabGroups: {
+                activeTabGroup: { activeTab: {} },
+                onDidChangeTabs: fn => { changedTabs = fn; return { dispose() { changedTabs = undefined; } }; },
+                onDidChangeTabGroups: () => ({ dispose() {} })
+            },
+            onDidChangeActiveTextEditor: fn => { changedEditor = fn; return { dispose() { changedEditor = undefined; } }; },
+            onDidChangeTextEditorSelection: fn => { moved = fn; return { dispose() { moved = undefined; } }; } });
+        h.vscode.workspace.onDidChangeTextDocument = fn => {
+            changedDoc = fn;
+            return { dispose() { changedDoc = undefined; } };
+        };
+        const blocks = [{ blockId: 'a', startLine: 2 }, { blockId: 'b', startLine: 4 }, { blockId: 'c', startLine: 9 }];
+        let remaining = blocks, token = reviewToken;
+        let current = { filePath, currentContent: text, reviewKind: 'text' };
+        const other = { filePath: '/workspace/z.txt' };
+        const inlineView = { content: 'new inline projection', lineTypes: ['unchanged','deleted','added','unchanged','unchanged',
+            'deleted','added','unchanged','unchanged','unchanged'] };
+        Object.assign(h.tracker, { getChangeBlocks: () => remaining, getReviewToken: () => token,
+            getInlineView: () => inlineView, getTrackedChanges: () => [current, other].filter(Boolean),
+            getTrackedChange: p => p === filePath ? current : other, getPausedGitRepositories: () => scenario === 'paused' ? [{}] : [] });
+        const run = h.load('reviewNavigation.ts').withReviewNavigation;
+        const status = ['conflict', 'failed', 'cancelled'].includes(scenario) ? scenario : 'success';
+        const action = scenario === 'revert' ? 'revert' : 'keep';
+        const ref = scenario === 'last' ? 'c' : 'b';
+        const result = await run(h.tracker, filePath, async () => {
+            remaining = [{ blockId: 'fresh-a', startLine: 2 }, { blockId: 'fresh-c', startLine: 5 }];
+            token = { ...reviewToken, [action === 'keep' ? 'baselineRevision' : 'currentRevision']: 'replacement' };
+            if (scenario === 'noop') { token = reviewToken; }
+            if (scenario === 'epoch') { token.epoch++; }
+            if (scenario === 'dirty') { document.isDirty = true; }
+            if (scenario === 'newer') { token.currentRevision = 'later change'; }
+            if (scenario === 'disabled-during') { config.autoRevealNextChange = false; }
+            if (scenario === 'moved') { moved({ textEditor: editor, kind: 2 }); }
+            if (scenario.endsWith('-tab')) {
+                changedTabs({ opened: [], changed: [{ isActive: true, group: { isActive: scenario === 'active-tab' } }] });
+            }
+            if (scenario.startsWith('switched')) {
+                h.vscode.window.activeTextEditor = {}; changedEditor();
+                if (scenario === 'switched-back') { h.vscode.window.activeTextEditor = editor; changedEditor(); }
+            }
+            if (['no-more','cross-file'].includes(scenario)) { current = undefined; remaining = []; }
+            if (inline) {
+                setImmediate(() => {
+                    if (scenario === 'inline-stale') { token = { ...token, baselineRevision: 'another Keep' }; }
+                    text = inlineView.content;
+                    document.version++;
+                    changedDoc?.({ document });
+                });
+            }
+            return { status, filePath };
+        }, scenario === 'webview' ? undefined : { ref, action, token: reviewToken });
+        assert.equal(result.status, status);
+        const destination = { keep: 4, revert: 4, last: 1, inline: 5, 'background-tab': 4 }[scenario];
+        assert.equal(reveal.length, destination === undefined ? 0 : 1);
+        if (destination !== undefined) { assert.equal(editor.selection.start.line, destination); }
+        assert.equal(h.commands.length, scenario === 'cross-file' ? 1 : 0);
+        if (h.commands.length) { assert.equal(h.commands[0][1], other.filePath); }
+        assert.equal(changedEditor, undefined);
+        assert.equal(moved, undefined);
+        assert.equal(changedDoc, undefined);
+        assert.equal(changedTabs, undefined);
+    });
+}
+
+await test('ISSUE-103 read-only inline lenses use visible rows and refuse a stale projection', () => {
+    const h = harness();
+    const target = path.resolve('sample.txt');
+    const content = 'fixed\nold\nnew\nunchanged\nremoved\nend';
+    let view = { content, lineTypes: ['unchanged', 'deleted', 'added', 'unchanged', 'deleted', 'unchanged'] };
+    let token = { ...reviewToken, filePath: target };
+    Object.assign(h.tracker, { getReviewToken: () => token, getInlineView: () => view,
+        getTrackedChange: () => ({ filePath: target, reviewKind: 'text', isDeleted: false }),
+        getChangeBlocks: () => [{ blockId: 'first', startLine: 2 }, { blockId: 'second', startLine: 4 }] });
+    h.vscode.OverviewRulerLane = { Left: 1 };
+    h.vscode.Uri.parse = value => value;
+    h.vscode.window.tabGroups = { all: [] };
+    h.vscode.window.createTextEditorDecorationType = () => ({ dispose() {} });
+    const decorations = new (h.load('decorationManager.ts').DecorationManager)(h.tracker);
+    const provider = new (h.load('codeLensProvider.ts').DiffCodeLensProvider)(h.tracker, decorations);
+    const doc = { uri: { scheme: 'diff-tracker-inline', fsPath: path.resolve('(Diff) sample.txt') }, getText: () => content,
+        lineAt: row => ({ text: content.split('\n')[row] }), lineCount: 6, version: 1 };
+    const editor = { document: doc, setDecorations() {} };
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0, 'wait for the styled projection');
+    decorations.updateDecorations(editor);
+    const lenses = provider.provideCodeLenses(doc, {});
+    const keep = lenses.filter(lens => lens.command.command === 'diffTracker.keepBlock');
+    assert.deepEqual(Array.from(keep, lens => lens.range.args[0]), [1, 4]);
+    assert.ok(keep.every(lens => lens.command.arguments[0] === target && lens.command.arguments.at(-1) === token));
+    assert.equal(lenses.filter(lens => lens.command.command === 'diffTracker.revertBlock').length, 2);
+    view = { content, lineTypes: ['unchanged', 'unchanged', 'added', 'unchanged', 'deleted', 'unchanged'] };
+    token = { ...token, currentRevision: 'same rendered text with a different removal' };
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    decorations.updateDecorations(editor);
+    const refreshed = provider.provideCodeLenses(doc, {});
+    assert.equal(refreshed.length, 4);
+    assert.ok(refreshed.every(lens => lens.command.arguments.at(-1) === token));
+    doc.version++;
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    decorations.updateDecorations(editor);
+    view.content = 'later projection';
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    h.tracker.getIsRecording = () => false;
+    view.content = content;
+    assert.equal(provider.provideCodeLenses(doc, {}).length, 0);
+    provider.dispose();
+    decorations.dispose();
+});
+
 for(const scenario of ['success','disabled','failed','conflict','cancelled','remaining','switch','switch-back','paused','last']) {
     await test(`auto-next navigation ${scenario}`,async()=>{
         const h=harness(null);h.state.configuration.autoOpenNextPendingFile=scenario!=='disabled';
@@ -2960,7 +3101,8 @@ await test('auto-next cancels after opening and closing an active webview tab',a
     h.vscode.window.activeTextEditor=undefined;
     h.vscode.window.onDidChangeActiveTextEditor=()=>({dispose(){}});
     let tabListener;const original={isActive:true};const other={isActive:true};
-    const group={activeTab:original};
+    const group={activeTab:original,isActive:true};
+    original.group=other.group=group;
     h.vscode.window.tabGroups={activeTabGroup:group,
         onDidChangeTabs:fn=>{tabListener=fn;return{dispose(){}};},onDidChangeTabGroups:()=>({dispose(){}})};
     let changes=[{filePath:'/a'},{filePath:'/b'}];

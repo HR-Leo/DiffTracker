@@ -317,6 +317,7 @@ code --install-extension lengmh.code-diff-tracker
 | `diffTracker.watchExclude` | `[]` | Structured explicit exclusions without `!` negation; legacy string entries retain compatibility until migration |
 | `diffTracker.onlyRecordReviewableText` | `true` | Record new writable, supported text files that normally open in the text editor |
 | `diffTracker.reviewableTextExtensions` | `[]` | Allow additional text suffixes such as `.svg` in text-only mode |
+| `diffTracker.autoRevealNextChange` | `false` | After a single inline Keep or Revert, reveal the next pending block in this file |
 | `diffTracker.autoOpenNextPendingFile` | `false` | Open the next pending file after successful single-file review, only when the current file has no remaining review |
 | `diffTracker.enableSourceTracking` | `false` | Opt in to experimental source hints for Vibe Coding Only; baseline and coverage warnings remain visible when off |
 | `diffTracker.onlyTrackAutomatedChanges` | `false` | Track external/tagged automation edits while retaining uncertain editor edits for explicit review |
@@ -333,7 +334,9 @@ When enabling the filter from the settings sidebar, choose whether to keep exist
 
 Use **Stop Recording This File or Folder** from Explorer or a pending file/folder context menu to exclude that exact path. If it has pending reviews, confirmation lists those reviews **before** any settings or review state changes; Cancel leaves the scope and review unchanged. Confirmation removes only the selected path’s active review, baselines and Undo entries, without modifying workspace files or rebuilding the workspace baseline. A path with no pending review needs no discard dialog. Resolve existing pending scope requests or legacy migration in **Manage Monitoring Scope** first, and close unsaved scope drafts. Concurrent scope/review changes require a fresh confirmation; failure restores the quick action’s own request where it is still current, never overwriting newer user settings. Workspace roots, ambiguous folder names and paths that cannot be represented exactly by the restricted exclusion grammar are refused without changing settings.
 
-Automatic navigation uses a stable path order and the configured default open mode. It wraps to remaining earlier files; when none remain, it leaves the current editor open. Failed, stale, cancelled or paused actions, remaining blocks, batch actions, and user focus changes do not navigate.
+Enable **Recording → Reveal next change in file** to move after a successful block Keep or Revert in the source editor or Inline Diff. The inline document remains read-only. Its CodeLens actions apply to the reviewed source file. Navigation uses the refreshed line positions and wraps to the first pending block when needed. Webview navigation stays manual.
+
+The separate **Auto-open next pending file** option applies when a single-file action clears the last pending review in that file. It uses stable path order and the configured open mode, wrapping to earlier files if necessary. Failed, stale, cancelled, paused and batch actions do not navigate. Switching editors cancels a pending jump.
 
 When `diffTracker.onlyTrackAutomatedChanges` is enabled:
 

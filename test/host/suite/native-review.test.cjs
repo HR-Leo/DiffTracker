@@ -35,6 +35,7 @@ module.exports = async function nativeReviewCheckpoint() {
     const config = vscode.workspace.getConfiguration('diffTracker');
     const previousOpenMode = config.inspect('defaultOpenMode')?.workspaceValue;
     const previousQuickDiff = config.inspect('nativeQuickDiff')?.workspaceValue;
+    const previousReveal = config.inspect('autoRevealNextChange')?.workspaceValue;
     const until = async (description, predicate, timeout = 10_000) => {
         const end = Math.min(deadline, Date.now() + timeout);
         while (Date.now() < end) {
@@ -253,6 +254,43 @@ module.exports = async function nativeReviewCheckpoint() {
                 await vscode.commands.executeCommand(resetReadonly);
             }
         }
+        const executeFirstLens = async (editor, command) => {
+            const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', editor.document.uri, 50);
+            const matching = lenses.filter(lens => lens.command?.command === `diffTracker.${command}`);
+            assert.equal(matching.length, 2, JSON.stringify(lenses.map(lens => lens.command?.command)));
+            const lens = matching[0].command;
+            const result = await vscode.commands.executeCommand(lens.command, ...lens.arguments);
+            assert.equal(result?.status, 'success', result?.reason);
+        };
+        const sourceEditor = vscode.window.activeTextEditor;
+        assert.equal(sourceEditor.document, working);
+        assert.equal(config.get('autoRevealNextChange'), false);
+        sourceEditor.selection = new vscode.Selection(0, 0, 0, 0);
+        await executeFirstLens(sourceEditor, 'keepBlock');
+        assert.equal(sourceEditor.selection.active.line, 0, 'auto navigation defaults off');
+        assert.equal((await vscode.commands.executeCommand('diffTracker.undoLastKeep')).status, 'success');
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        await config.update('autoRevealNextChange', true, vscode.ConfigurationTarget.Workspace);
+        await executeFirstLens(sourceEditor, 'revertBlock');
+        assert.equal(vscode.window.activeTextEditor, sourceEditor);
+        await until('source CodeLens jumps to next block', () => sourceEditor.selection.active.line === 3);
+        assert.equal(read(A), CURRENT_A.replace('alpha value=NEW', 'alpha value=old'));
+        assert.equal((await vscode.commands.executeCommand('diffTracker._testUndoLastRevert')).succeeded, 1);
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        await vscode.commands.executeCommand('diffTracker.showInlineDiff', uri(A).fsPath);
+        const inline = vscode.window.activeTextEditor;
+        assert.equal(inline.document.uri.scheme, 'diff-tracker-inline');
+        await executeFirstLens(inline, 'keepBlock');
+        await until('refreshed virtual CodeLens jumps to the beta deletion row', () =>
+            inline.selection.active.line === 3 && inline.document.lineAt(3).text === 'beta value=old');
+        assert.equal(vscode.window.activeTextEditor, inline);
+        assert.equal(inline.document.isDirty, false);
+        assert.equal(read(A), CURRENT_A);
+        assert.equal(await original(A), KEPT_A);
+        assert.equal((await vscode.commands.executeCommand('diffTracker.undoLastKeep')).status, 'success');
+        assert.deepEqual((await review(A, CURRENT_A)).token, firstA.token);
+        await config.update('autoRevealNextChange', previousReveal, vscode.ConfigurationTarget.Workspace);
+        console.log('PASS HOST-NATIVE source and read-only inline CodeLens actions reveal the refreshed successor only when enabled');
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await config.update('defaultOpenMode', 'nativeReview', vscode.ConfigurationTarget.Workspace);
         let selectedEditor = await open(A);
@@ -554,6 +592,7 @@ module.exports = async function nativeReviewCheckpoint() {
             }
             fs.writeFileSync(uri('native-opaque.bin').fsPath, Buffer.from([0, 1, 2, 3]));
             await config.update('defaultOpenMode', previousOpenMode, vscode.ConfigurationTarget.Workspace);
+            await config.update('autoRevealNextChange', previousReveal, vscode.ConfigurationTarget.Workspace);
             await config.update('nativeQuickDiff', previousQuickDiff, vscode.ConfigurationTarget.Workspace);
             await vscode.commands.executeCommand('workbench.action.closeAllEditors');
             await vscode.commands.executeCommand('notifications.clearAll');

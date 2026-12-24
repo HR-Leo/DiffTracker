@@ -99,7 +99,7 @@ export async function activate(context: vscode.ExtensionContext) {
     statusBarManager = new StatusBarManager(diffTracker);
     originalContentProvider = new OriginalContentProvider(diffTracker);
     inlineContentProvider = new InlineContentProvider(diffTracker);
-    codeLensProvider = new DiffCodeLensProvider(diffTracker);
+    codeLensProvider = new DiffCodeLensProvider(diffTracker, decorationManager);
     settingsTreeDataProvider = new SettingsTreeDataProvider(diffTracker);
     // A fresh workspace with no legacy Global rules can safely adopt the default
     // Rules scope before recording starts. Restored V1/V2/V3 sessions remain in
@@ -1229,17 +1229,19 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Block-wise revert command
     context.subscriptions.push(
-        vscode.commands.registerCommand('diffTracker.revertBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken) => {
+        vscode.commands.registerCommand('diffTracker.revertBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken, origin?: 'webview') => {
             if (!token) { return missingReview(filePath); }
-            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.revertBlock(filePath, blockRef, token)));
+            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.revertBlock(filePath, blockRef, token),
+                origin === 'webview' ? undefined : { ref: blockRef, token, action: 'revert' }));
         })
     );
 
     // Block-wise keep command
     context.subscriptions.push(
-        vscode.commands.registerCommand('diffTracker.keepBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken) => {
+        vscode.commands.registerCommand('diffTracker.keepBlock', async (filePath: string, blockRef: string | number, token?: ReviewToken, origin?: 'webview') => {
             if (!token) { return missingReview(filePath); }
-            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.keepBlock(filePath, blockRef, token)));
+            return reportAction(await withReviewNavigation(diffTracker, filePath, () => diffTracker.keepBlock(filePath, blockRef, token),
+                origin === 'webview' ? undefined : { ref: blockRef, token, action: 'keep' }));
         })
     );
 
@@ -1550,6 +1552,13 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Update decorations when switching editors
     context.subscriptions.push(
+        vscode.workspace.onDidChangeTextDocument(({ document }) => {
+            if (document.uri.scheme !== 'diff-tracker-inline') { return; }
+            for (const editor of vscode.window.visibleTextEditors) {
+                if (editor.document === document) { decorationManager.updateDecorations(editor); }
+            }
+            codeLensProvider.refresh();
+        }),
         vscode.window.onDidChangeActiveTextEditor(editor => {
             if (editor) {
                 decorationManager.updateDecorations(editor);

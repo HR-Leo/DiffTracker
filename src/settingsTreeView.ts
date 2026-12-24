@@ -95,6 +95,7 @@ export class SettingsTreeDataProvider implements vscode.TreeDataProvider<Setting
             label: t('Recording'),
             items: [
                 { key: 'onlyRecordReviewableText', label: t('Only record reviewable text'), defaultValue: true },
+                { key: 'autoRevealNextChange', label: t('Reveal next change in file'), defaultValue: false },
                 { key: 'autoOpenNextPendingFile', label: t('Auto-open next pending file'), defaultValue: false },
                 { key: 'onlyTrackAutomatedChanges', label: t('Vibe Coding Only') },
                 { key: 'enableSourceTracking', label: t('Source hints (experimental)'), defaultValue: false,
@@ -222,7 +223,8 @@ export class SettingsTreeDataProvider implements vscode.TreeDataProvider<Setting
         const config = vscode.workspace.getConfiguration('diffTracker');
         const setting = this.settings.flatMap(group => group.items).find(item => item.key === settingKey);
         const currentValue = config.get<boolean>(settingKey, setting?.defaultValue ?? true);
-        const isWindowPreference = settingKey === 'webviewWordWrap' || settingKey === 'webviewExpandUnchanged' || settingKey === 'enableSourceTracking';
+        const isWindowPreference = ['webviewWordWrap', 'webviewExpandUnchanged', 'enableSourceTracking',
+            'autoRevealNextChange', 'autoOpenNextPendingFile'].includes(settingKey);
         const target = isWindowPreference && config.inspect(settingKey)?.workspaceValue !== undefined
             ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
         await config.update(settingKey, !currentValue, target);

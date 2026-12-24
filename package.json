@@ -302,6 +302,12 @@
           "scope": "resource",
           "description": "%setting.reviewableTextExtensions.description%"
         },
+        "diffTracker.autoRevealNextChange": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "%setting.autoRevealNextChange.description%"
+        },
         "diffTracker.autoOpenNextPendingFile": {
           "type": "boolean",
           "default": false,

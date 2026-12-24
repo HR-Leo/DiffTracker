@@ -318,7 +318,7 @@ export class WebviewDiffPanel {
             this.activeRequest = message.requestId;
             try {
                 const result = await vscode.commands.executeCommand<ActionResult>(
-                    actionCommand, this.filePath, ...(isBlock ? [blockRef] : []), actionToken
+                    actionCommand, this.filePath, ...(isBlock ? [blockRef] : []), actionToken, ...(isBlock ? ['webview'] : [])
                 );
                 if (this.disposed || generation !== this.viewGeneration) { return; }
                 this.postActionAck(message.requestId, result?.status === 'success', result?.reason ?? 'Action did not complete', result);

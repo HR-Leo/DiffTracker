@@ -282,6 +282,7 @@ code --install-extension lengmh.code-diff-tracker
 | `diffTracker.watchExclude` | `[]` | 不支持 `!` 否定的结构化显式排除；旧字符串规则在迁移前保留兼容语义 |
 | `diffTracker.onlyRecordReviewableText` | `true` | 新文件默认只记录由文本编辑器打开、可写且可安全审阅的文本 |
 | `diffTracker.reviewableTextExtensions` | `[]` | 仅文本模式下额外允许的文本后缀，例如 `.svg` |
+| `diffTracker.autoRevealNextChange` | `false` | 行内保留或撤销一块后，定位到本文件下一处待审修改 |
 | `diffTracker.autoOpenNextPendingFile` | `false` | 单文件审阅成功且无剩余待审内容后，自动打开下一个待审文件 |
 | `diffTracker.enableSourceTracking` | `false` | 为 Vibe Coding Only 开启实验性来源提示；关闭时仍保留基线未知和观察覆盖警告 |
 | `diffTracker.onlyTrackAutomatedChanges` | `false` | 记录外部及显式自动化改动；来源不明的编辑保留待审，不自动接受 |
@@ -311,7 +312,9 @@ WebView 显示默认值也可从 **Settings → Display** 中的 **WebView defau
 
 Explorer 和待审文件／目录右键菜单中的「Stop Recording This File or Folder」只排除所选精确路径。有待审修改时，先列出实际待审项并请求确认，确认前不修改设置或审阅状态；取消后原范围与审阅保持不变。确认后只移除该路径的活动审阅、基线和 Undo 条目，不修改工作区文件，也不重建整个工作区基线；没有待审修改时无需丢弃确认。已有待应用范围或旧规则迁移须先在 **Manage Monitoring Scope** 处理，并关闭未保存的范围编辑窗口。确认期间范围或审阅发生变化时须重新确认；失败时仅恢复仍属于本次快捷操作的请求，不覆盖较新的用户设置。工作区根、名称有歧义的目录，以及无法用受限排除语法精确表示的路径，会被拒绝且不修改设置。
 
-自动前进按稳定的路径顺序，使用默认打开方式；末项处理完仍有较前的待审文件时会回到该文件，无剩余时保留当前编辑器。失败、过期、取消、暂停、仍有待审块、批量操作，以及操作期间主动切换焦点，都不会触发跳转。
+开启 **录制 → 自动定位文件内的下一处变更** 后，在源码编辑器或行内差异视图中保留或撤销一块，成功后会按刷新后的行号定位下一块。若前面还有待审，会回到第一块。行内差异文档保持只读，块上方的 CodeLens 操作作用于对应的源文件。Webview 内仍由用户手动定位。
+
+**自动打开下一个待审文件** 独立控制跨文件跳转。单文件操作处理完本文件全部待审后，才按稳定的路径顺序和默认打开方式切换。末项处理完仍有较前的待审文件时会回到该文件。失败、过期、取消、暂停、批量操作或操作期间切走编辑器时都不跳转。
 
 当 `diffTracker.onlyTrackAutomatedChanges` 为 `true` 时：
 

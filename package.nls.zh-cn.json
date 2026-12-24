@@ -106,6 +106,7 @@
   "setting.onlyRecordReviewableText.description": "新文件默认只记录由 VS Code 文本编辑器打开、可写且可安全审阅的文本。保留已有待审项。此前跳过的文件需要明确建立基线后才能审阅。",
   "setting.reviewableTextExtensions.description": "仅文本模式下，额外将这些后缀的文件作为文本记录，例如 .svg。即使默认使用专用编辑器，也可纳入。仍须为可写、大小符合限制的非二进制 UTF-8 文本。",
   "setting.autoOpenNextPendingFile.description": "单文件操作成功处理完该文件的待审变化后，若未切换编辑器，将打开下一个待审文件。批量操作不会自动跳转。",
+  "setting.autoRevealNextChange.description": "行内保留或撤销单个变更块后，自动定位到同一编辑器中的下一处待审变化。跨文件跳转由单独的设置控制。",
   "setting.defaultOpenMode.label.webview": "WebView 差异",
   "setting.defaultOpenMode.label.inline": "内联差异（只读）",
   "setting.defaultOpenMode.label.sideBySide": "并排差异",
