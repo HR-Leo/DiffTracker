@@ -287,9 +287,20 @@
         },
         "diffTracker.onlyRecordReviewableText": {
           "type": "boolean",
-          "default": false,
+          "default": true,
           "scope": "window",
           "description": "%setting.onlyRecordReviewableText.description%"
+        },
+        "diffTracker.reviewableTextExtensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\.?[\\w+-]+(?:\\.[\\w+-]+)*$"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "scope": "resource",
+          "description": "%setting.reviewableTextExtensions.description%"
         },
         "diffTracker.autoOpenNextPendingFile": {
           "type": "boolean",

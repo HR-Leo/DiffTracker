@@ -2,14 +2,42 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import ignore, { Ignore } from 'ignore';
 
-/** Check file read-only settings without opening an editor. */
+type EditorContribution = {
+    priority?: string | { textEditor?: string };
+    selector?: { filenamePattern?: string }[];
+};
+
+/** Classify new resources without opening editors or activating their extensions. */
 export class TextEditorPolicy {
+    private selectors?: string[];
     private readonly patterns = new Map<string, Ignore>();
 
     constructor(private readonly expand: (pattern: string) => string[] | undefined) {}
 
     public invalidate(): void {
+        this.selectors = undefined;
         this.patterns.clear();
+    }
+
+    private defaultSelectors(): string[] {
+        if (this.selectors) { return this.selectors; }
+        const patterns = new Set<string>();
+        for (const extension of vscode.extensions?.all ?? []) {
+            const contributions = extension.packageJSON?.contributes;
+            for (const group of [contributions?.customEditors, contributions?.notebooks]) {
+                if (!Array.isArray(group)) { continue; }
+                for (const editor of group as EditorContribution[]) {
+                    const priority = typeof editor?.priority === 'object' ? editor.priority?.textEditor : editor?.priority;
+                    if (priority === 'option' || priority === 'never' || !Array.isArray(editor?.selector)) { continue; }
+                    for (const selector of editor.selector) {
+                        if (typeof selector?.filenamePattern !== 'string') { continue; }
+                        for (const variant of this.expand(selector.filenamePattern) ?? []) { patterns.add(variant); }
+                    }
+                }
+            }
+        }
+        this.selectors = [...patterns];
+        return this.selectors;
     }
 
     private matches(pattern: string, uri: vscode.Uri, relative: string, editor: boolean): boolean {
@@ -43,5 +71,37 @@ export class TextEditorPolicy {
         const matches = (key: string) => Object.entries(settings.get<Record<string, boolean>>(key, {}))
             .some(([pattern, enabled]) => enabled && this.matches(pattern, uri, relative, false));
         return matches('readonlyInclude') && !matches('readonlyExclude');
+    }
+
+    public allows(uri: vscode.Uri): boolean {
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (!folder || this.isReadOnly(uri)) { return false; }
+        const name = path.basename(uri.fsPath).toLowerCase();
+        const extra = vscode.workspace.getConfiguration('diffTracker', uri).get<unknown>('reviewableTextExtensions', []);
+        if (Array.isArray(extra) && extra.some(value => {
+            if (typeof value !== 'string' || !/^\.?[\w+-]+(?:\.[\w+-]+)*$/.test(value)) { return false; }
+            return name.endsWith('.' + value.replace(/^\./, '').toLowerCase());
+        })) { return true; }
+        const relative = path.relative(folder.uri.fsPath, uri.fsPath).replace(/\\/g, '/');
+        const matches = (pattern: string) => this.matches(pattern, uri, relative, true);
+        const settings = vscode.workspace.getConfiguration('workbench', uri);
+        const layers = settings.inspect?.<Record<string, string>>('editorAssociations');
+        const associations = {
+            ...layers?.workspaceFolderValue,
+            ...layers?.workspaceValue,
+            ...settings.get<Record<string, string>>('editorAssociations', {})
+        };
+        // As in the workbench resolver, longer matching globs win. Preserve
+        // workspace-first declaration order for equally specific patterns.
+        let selected: string | undefined;
+        let length = 0;
+        for (const [pattern, editor] of Object.entries(associations)) {
+            if (pattern.length > length && typeof editor === 'string' && editor && matches(pattern)) {
+                selected = editor;
+                length = pattern.length;
+            }
+        }
+        if (selected) { return selected === 'default'; }
+        return !this.defaultSelectors().some(matches);
     }
 }

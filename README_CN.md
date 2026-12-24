@@ -144,6 +144,7 @@ Agent 读取指定的批注文件，在当前源码中核对 `anchor.originalTex
 
 - **Rules** 遵循普通忽略策略；显式包含可以加入被普通规则忽略的路径，显式排除仍优先。
 - **Whole Workspace** 请求监控工作区内所有可监控资源，包括被普通策略忽略的文件；仍遵守显式排除和安全边界，不承诺所有路径均可安全覆盖。
+- **仅记录可审阅文本** 在两种模式下都筛选新资源。若需将二进制变化记录为只读条目，请在建立基线前关闭该选项。二进制内容仍不能执行文本撤销。
 - 范围扩展需要受信任工作区，以及绑定工作区根集合和请求范围的本机确认。共享设置不会把授权带到另一台机器或扩展宿主。保存请求不等于范围已经生效。
 - 范围准备有容量和工作量限制。失败、取消或超限时保留上一有效范围和待审证据；首次准备未完成时不显示 Ready。无法可靠建立监听的组合显示缺口或暂停。
 - include 使用字面的工作区相对路径；新结构化 exclude 使用不支持 `!` 否定的受限 `.gitignore` 风格模式。旧字符串规则应通过迁移预览处理，不能静默改写。
@@ -279,7 +280,8 @@ code --install-extension lengmh.code-diff-tracker
 | `diffTracker.webviewExpandUnchanged` | `false` | 新建 WebView 面板时是否展开全部未改动的上下文行 |
 | `diffTracker.openWebviewBeside` | `false` | 是否将 WebView Diff 打开到旁边的编辑器分组 |
 | `diffTracker.watchExclude` | `[]` | 不支持 `!` 否定的结构化显式排除；旧字符串规则在迁移前保留兼容语义 |
-| `diffTracker.onlyRecordReviewableText` | `false` | 按内容分类跳过新的不支持资源，可从扩展设置侧栏停止跟踪已验证的待审项 |
+| `diffTracker.onlyRecordReviewableText` | `true` | 新文件默认只记录由文本编辑器打开、可写且可安全审阅的文本 |
+| `diffTracker.reviewableTextExtensions` | `[]` | 仅文本模式下额外允许的文本后缀，例如 `.svg` |
 | `diffTracker.autoOpenNextPendingFile` | `false` | 单文件审阅成功且无剩余待审内容后，自动打开下一个待审文件 |
 | `diffTracker.enableSourceTracking` | `false` | 为 Vibe Coding Only 开启实验性来源提示；关闭时仍保留基线未知和观察覆盖警告 |
 | `diffTracker.onlyTrackAutomatedChanges` | `false` | 记录外部及显式自动化改动；来源不明的编辑保留待审，不自动接受 |
@@ -303,7 +305,9 @@ WebView 显示默认值也可从 **Settings → Display** 中的 **WebView defau
 
 ## 仅跟踪自动化改动
 
-Recording 设置组提供「Only record reviewable text」和「Auto-open next pending file」开关。文本资格沿用现有 UTF-8、二进制内容和大小检查，无后缀文件也可记录。从扩展设置侧栏开启时，可以保留已有待审，或确认停止跟踪已验证为不可审阅的待审项。后一种选择只移除所列待审及其 Undo，不改动工作区文件。直接编辑 VS Code 设置不会移除已有待审。未保存编辑、读取失败和覆盖缺口继续保留。此前跳过的资源变为文本后，需要通过「Reset Unknown Baseline (Current Disk State)」明确建立新基线；关闭筛选不会补造遗漏期间的历史。固定大小的保守标记会跨重启保留这一限制，也可能要求其他尚未追踪的路径重设基线。停止后继续冻结已保存的审阅内容。
+**仅记录可审阅文本** 默认开启。升级时沿用显式设置，保留已记录的基线和待审修改。筛选依据包括 `workbench.editorAssociations`、扩展声明的默认专用编辑器及笔记本选择器。可选预览不影响正常文本。可写的 `.tex`、`.bib` 和无后缀文本通常都可记录。要纳入默认由专用编辑器打开的文本，可在 **录制 → 额外纳入的文本扩展名** 添加后缀。文件仍须是 5 MiB 以内、不带 BOM 的非二进制 UTF-8 文本。改成 `.txt` 后缀也不能把二进制当作文本审阅。
+
+从侧栏开启筛选时，可保留已有待审，或确认停止跟踪经核验的不支持项。后一种选择只移除所列待审及其 Undo，工作区文件保持原样。未保存编辑、读取失败和覆盖缺口继续保留。此前跳过的资源需要通过「Reset Unknown Baseline (Current Disk State)」明确建立新基线，修改白名单无法恢复遗漏期间的历史。固定大小的保守标记会跨重启保留这一限制，也可能要求其他尚未追踪的路径重设基线。
 
 Explorer 和待审文件／目录右键菜单中的「Stop Recording This File or Folder」只排除所选精确路径。有待审修改时，先列出实际待审项并请求确认，确认前不修改设置或审阅状态；取消后原范围与审阅保持不变。确认后只移除该路径的活动审阅、基线和 Undo 条目，不修改工作区文件，也不重建整个工作区基线；没有待审修改时无需丢弃确认。已有待应用范围或旧规则迁移须先在 **Manage Monitoring Scope** 处理，并关闭未保存的范围编辑窗口。确认期间范围或审阅发生变化时须重新确认；失败时仅恢复仍属于本次快捷操作的请求，不覆盖较新的用户设置。工作区根、名称有歧义的目录，以及无法用受限排除语法精确表示的路径，会被拒绝且不修改设置。
 

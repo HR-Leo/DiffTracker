@@ -52,6 +52,9 @@ let watchExclude=[];
 let listedFiles=[];
 let listedIgnores=[];
 let vscodeExcludes={};
+// Mixed-resource fixtures exercise both text and opaque paths intentionally.
+// The default-policy cases below use the extension's unconfigured fallback.
+let mixedResourceFixture = true;
 let workspaceChanged;
 let configurationChanged;
 let workspaceFilesCreated;
@@ -171,6 +174,7 @@ function document(p) {
     docs.push(doc); return doc;
 }
 const vscode = {
+    extensions: { all: [] },
     EventEmitter: Emitter, Uri, Range, Position, WorkspaceEdit,
     ConfigurationTarget: { Global:1, Workspace:2, WorkspaceFolder:3 },
     RelativePattern:class {
@@ -211,7 +215,8 @@ const vscode = {
             return relative!=='..'&&!relative.startsWith(`..${path.sep}`)&&!path.isAbsolute(relative)
                 ? { uri:Uri.file(root), name:'test' } : undefined;
         },
-        getConfiguration:()=>({ get:(key, fallback)=>key==='onlyTrackAutomatedChanges'?automationOnly:key==='watchExclude'?watchExclude:key in vscodeExcludes?vscodeExcludes[key]:fallback }),
+        getConfiguration:()=>({ get:(key, fallback)=>key==='onlyTrackAutomatedChanges'?automationOnly:key==='watchExclude'?watchExclude:
+            key in vscodeExcludes?vscodeExcludes[key]:key==='onlyRecordReviewableText' && mixedResourceFixture?false:fallback }),
         onDidChangeTextDocument:noopEvent, onDidOpenTextDocument:noopEvent,
         onWillSaveTextDocument:noopEvent, onDidSaveTextDocument:noopEvent,
         onDidCreateFiles:handler=>{workspaceFilesCreated=handler;return {dispose(){}};},
@@ -6562,6 +6567,104 @@ registerNativeReviewInvariants({
 });
 
 
+test('ISSUE-102 unconfigured text-only default admits LaTeX, BibTeX and extensionless text and skips disguised binary', async () => {
+    mixedResourceFixture = false;
+    const defaults = JSON.parse(fs.readFileSync('package.json','utf8')).contributes.configuration.properties;
+    assert.equal(defaults['diffTracker.onlyRecordReviewableText'].default, true);
+    assert.deepEqual(defaults['diffTracker.reviewableTextExtensions'].default, []);
+    for (const name of ['paper.tex', 'refs.bib', 'LICENSE', 'file.unidentified']) {
+        const p = file(name);
+        fs.writeFileSync(p, 'text\n');
+        await tracker.onExternalFileCreated(Uri.file(p));
+        assert.equal(pending(p)?.reviewKind, 'text', name);
+    }
+    for (const bytes of [Buffer.from([0, 1]), Buffer.concat([Buffer.alloc(9000, 65), Buffer.from([0])]),
+        Buffer.from([0xff, 0x41]), Buffer.from([0xef, 0xbb, 0xbf, 0x61])]) {
+        const p = file('disguised.txt');
+        fs.writeFileSync(p, bytes);
+        await tracker.onExternalFileCreated(Uri.file(p));
+        assert.equal(pending(p), undefined);
+        assert.ok(tracker.mayHaveSuppressedResource(p));
+    }
+});
+for (const route of ['scan','open','created','changed']) {
+    test(`ISSUE-102 editor associations, default contributions and safe suffix overrides on ${route}`, async () => {
+        mixedResourceFixture = false;
+        const oldExtensions = vscode.extensions;
+        vscode.extensions = { all: [{ packageJSON: { contributes: {
+            customEditors: [
+                { selector: [{ filenamePattern: '*.{svg,design}' }], priority: 'builtin' },
+                { selector: [{ filenamePattern: '*.table' }], priority: 'default' },
+                { selector: [{ filenamePattern: '*.md' }], priority: { textEditor: 'option', diffEditor: 'default' } },
+                { selector: [{ filenamePattern: '*.opt' }], priority: 'option' }
+            ],
+            notebooks: [{ selector: [{ filenamePattern: '*.ipynb' }] }]
+        } } }] };
+        vscodeExcludes = { editorAssociations: { '*.tex': 'default', '*-special.tex': 'custom.tex', '*.svg': 'default',
+            '*.data': 'custom.table', '*.opt': 'custom.opt' }, reviewableTextExtensions: ['.TABLE', 'safe.data'] };
+        const cases = [
+            ['a.tex', true], ['special.tex', false], ['notes.md', true], ['vector.svg', true],
+            ['image.design', false], ['UPPER.DESIGN', false], ['table.table', true], ['raw.data', false],
+            ['raw.safe.data', true], ['test.ipynb', false], ['picker.opt', false],
+            ['binary.table', false, Buffer.from([0,1])], ['locked.table', false, 'read-only', true]
+        ];
+        try {
+            for (const [name, allowed, bytes = 'text\n', locked] of cases) {
+                const p = file(name);
+                fs.writeFileSync(p, bytes);
+                if (locked) { vscodeExcludes.readonlyInclude = { '**/*locked.table': true }; }
+                if (route === 'scan') {
+                    tracker.snapshotInitialized = false;
+                    tracker.recordScannedBaseline(p, await tracker.readFileSnapshot(Uri.file(p)), 'workspace');
+                } else if (route === 'open') {
+                    tracker.snapshotInitialized = false;
+                    tracker.ensureSnapshotForDocument(document(p), true);
+                } else if (route === 'created') { await tracker.onExternalFileCreated(Uri.file(p)); }
+                else { await scan(p); }
+                assert.equal(tracker.mayHaveSuppressedResource(p), !allowed, name);
+                if (!allowed) {
+                    assert.equal(pending(p), undefined, name);
+                    assert.equal(tracker.fileSnapshots.has(p), false, name);
+                    assert.equal(tracker.opaqueBaselineFiles.has(p), false, name);
+                } else if (route !== 'changed') {
+                    assert.ok(tracker.fileSnapshots.has(p), name);
+                }
+            }
+        } finally { vscode.extensions = oldExtensions; }
+    });
+}
+test('ISSUE-102 a user opt-out and a saved mixed session retain their old pending reviews after upgrade', async () => {
+    mixedResourceFixture = false;
+    vscodeExcludes = { onlyRecordReviewableText: false, editorAssociations: { '*.data': 'special' } };
+    const text = file('legacy.data'), binary = file('legacy.txt'), storage = Uri.file(file('old-session'));
+    tracker.storageUri = storage;
+    seed(text, 'old', 'edited');
+    fs.writeFileSync(binary, Buffer.from([0,1]));
+    await scan(text);
+    await tracker.onExternalFileCreated(Uri.file(binary));
+    assert.equal(pending(binary)?.reviewKind, 'opaque');
+    assert.equal(pending(text)?.reviewKind, 'text');
+    assert.equal(await tracker.flushPendingPersistence(), true);
+    await tracker.dispose();
+    delete vscodeExcludes.onlyRecordReviewableText;
+    tracker = new DiffTracker(storage);
+    listedFiles = [Uri.file(text), Uri.file(binary)];
+    assert.equal(await tracker.restorePersistedState(), 'restored');
+    assert.equal(pending(text)?.currentContent, 'edited');
+    assert.equal(pending(binary)?.reviewKind, 'opaque');
+    assert.equal(tracker.getOriginalContent(text), 'old');
+    assert.equal(tracker.getReviewToken(binary), undefined);
+    const skipped = file('new.data');
+    fs.writeFileSync(skipped, 'first version');
+    await tracker.onExternalFileCreated(Uri.file(skipped));
+    assert.equal(pending(skipped), undefined);
+    vscodeExcludes.reviewableTextExtensions = ['.data'];
+    fs.writeFileSync(skipped, 'new version');
+    await tracker.onExternalFileCreated(Uri.file(skipped));
+    assert.equal(pending(skipped)?.reviewKind, 'unknown');
+    assert.equal(tracker.getReviewToken(skipped), undefined);
+});
+
 test('CONVENIENCE text filter suppresses new unsupported resources without per-file baselines', async()=>{
     vscodeExcludes={onlyRecordReviewableText:true};
     for (const bytes of [Buffer.from([0,1,2]),Buffer.from([0xff,0xfe,0x61]),Buffer.from([0xef,0xbb,0xbf,0x61]),Buffer.alloc(5*1024*1024+1,65)]) {
@@ -6841,6 +6944,7 @@ for(const {name,run} of tests) {
     // top-level regressions isolated so a .gitignore created by one fixture
     // cannot alter a later fixture merely because they share the harness root.
     clearPriorPolicyArtifacts();
+    mixedResourceFixture = true;
     docs.length=0; watcherInstances.length=0; nativeDirectoryWatchers.length=0; faults.clear(); barriers.clear(); automationOnly=false;watchExclude=[];listedFiles=[];listedIgnores=[];vscodeExcludes={}; tracker=new DiffTracker();
     tracker.isRecording=true; tracker.externalWatcherEnabled=true; tracker.snapshotInitialized=true;
     try { await run(); console.log(`PASS ${name}`); }

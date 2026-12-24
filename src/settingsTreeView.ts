@@ -94,7 +94,7 @@ export class SettingsTreeDataProvider implements vscode.TreeDataProvider<Setting
             id: 'recording',
             label: t('Recording'),
             items: [
-                { key: 'onlyRecordReviewableText', label: t('Only record reviewable text'), defaultValue: false },
+                { key: 'onlyRecordReviewableText', label: t('Only record reviewable text'), defaultValue: true },
                 { key: 'autoOpenNextPendingFile', label: t('Auto-open next pending file'), defaultValue: false },
                 { key: 'onlyTrackAutomatedChanges', label: t('Vibe Coding Only') },
                 { key: 'enableSourceTracking', label: t('Source hints (experimental)'), defaultValue: false,
@@ -198,10 +198,17 @@ export class SettingsTreeDataProvider implements vscode.TreeDataProvider<Setting
             ];
         }
 
-        return group.items.map(setting => {
+        const items: Array<SettingItem | SettingActionItem> = group.items.map(setting => {
             const value = config.get<boolean>(setting.key, setting.defaultValue ?? true);
             return new SettingItem(setting.key, setting.label, value, setting.tooltip);
         });
+        if (group.id === 'recording') {
+            items.push(new SettingActionItem(t('Additional text extensions'), {
+                command: 'workbench.action.openSettings', title: t('Additional text extensions'),
+                arguments: ['@id:diffTracker.reviewableTextExtensions']
+            }, 'list-unordered'));
+        }
+        return items;
     }
 
     /**
@@ -229,7 +236,7 @@ export class SettingsTreeDataProvider implements vscode.TreeDataProvider<Setting
             const key = 'onlyRecordReviewableText';
             const config = () => vscode.workspace.getConfiguration('diffTracker');
             const initial = config();
-            const enabled = initial.get<boolean>(key, false);
+            const enabled = initial.get<boolean>(key, true);
             const layers = (value: vscode.WorkspaceConfiguration) => {
                 const inspected = value.inspect<boolean>(key);
                 return JSON.stringify([inspected?.globalValue, inspected?.workspaceValue, inspected?.workspaceFolderValue]);
@@ -254,13 +261,13 @@ export class SettingsTreeDataProvider implements vscode.TreeDataProvider<Setting
                 retire = decision === cleanup;
             }
             const current = config();
-            if (current.get<boolean>(key, false) !== enabled || layers(current) !== initialLayers) {
+            if (current.get<boolean>(key, true) !== enabled || layers(current) !== initialLayers) {
                 void vscode.window.showWarningMessage(t('The text-only setting changed while awaiting confirmation. No review was removed.'));
                 return;
             }
             await current.update(key, !enabled, target);
             if (enabled) { return; }
-            if (!config().get<boolean>(key, false)) {
+            if (!config().get<boolean>(key, true)) {
                 void vscode.window.showWarningMessage(t('Text-only recording is not effective. No review was removed.'));
                 return;
             }

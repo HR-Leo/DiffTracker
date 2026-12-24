@@ -592,7 +592,7 @@ export interface MonitoringScopePreflightResult {
 }
 
 type CurrentFileState =
-    | { kind: 'text'; content: string; mode?: number }
+    | { kind: 'text'; content: string; mode?: number; readOnly?: boolean }
     | { kind: 'missing' }
     | { kind: 'unavailable'; reason: string; reasonCode?: string; targetKind?: 'file' | 'directory'; size?: number; mtime?: number; fingerprint?: string };
 
@@ -1209,6 +1209,9 @@ export class DiffTracker {
     public readonly onDidChangeBaselineState = this._onDidChangeBaselineState.event;
 
     constructor(private readonly storageUri?: vscode.Uri) {
+        if (vscode.extensions?.onDidChange) {
+            this.disposables.push(vscode.extensions.onDidChange(() => this.textEditors.invalidate()));
+        }
         this.sessionWorkspaceRoots = this.getWorkspaceRoots();
         this.effectiveMonitoringScope = this.createLegacyEffectiveScopeForRoots(this.sessionWorkspaceRoots);
         this.disposables.push(
@@ -1251,7 +1254,7 @@ export class DiffTracker {
 
         this.disposables.push(
             vscode.workspace.onDidChangeConfiguration(e => {
-                if (e.affectsConfiguration('files.readonlyInclude') ||
+                if (e.affectsConfiguration('workbench.editorAssociations') || e.affectsConfiguration('files.readonlyInclude') ||
                     e.affectsConfiguration('files.readonlyExclude')) { this.textEditors.invalidate(); }
                 if (e.affectsConfiguration('diffTracker.enableSourceTracking')) {
                     // Presentation only: retain reviews, baselines, Undo and
@@ -10604,7 +10607,9 @@ export class DiffTracker {
                 return { kind: 'unavailable', reason: 'Binary content is unsupported', size: stat.size, mtime: stat.mtime, fingerprint: createHash('sha256').update(content).digest('hex') };
             }
             try {
-                return { kind: 'text', content: new TextDecoder('utf-8', { fatal: true }).decode(content), mode: fs.statSync(uri.fsPath).mode & 0o777 };
+                return { kind: 'text', content: new TextDecoder('utf-8', { fatal: true }).decode(content),
+                    mode: fs.statSync(uri.fsPath).mode & 0o777,
+                    ...(afterStat.permissions && (afterStat.permissions & vscode.FilePermission.Readonly) ? { readOnly: true } : {}) };
             } catch {
                 return { kind: 'unavailable', reason: 'Unsupported text encoding (expected UTF-8)', size: stat.size, mtime: stat.mtime, fingerprint: createHash('sha256').update(content).digest('hex') };
             }
@@ -10694,15 +10699,19 @@ export class DiffTracker {
     }
 
     private onlyRecordReviewableText(): boolean {
-        return vscode.workspace.getConfiguration('diffTracker').get<boolean>('onlyRecordReviewableText', false);
+        return vscode.workspace.getConfiguration('diffTracker').get<boolean>('onlyRecordReviewableText', true);
     }
 
     private suppressUnsupportedResource(filePath: string, state: CurrentFileState): boolean {
-        if (!this.onlyRecordReviewableText() ||
-            (!this.isLargeFileState(state) && !this.isStableUnsupportedState(state)) ||
-            this.fileSnapshots.has(filePath) || this.opaqueBaselineFiles.has(filePath) ||
+        // Never reclassify an existing baseline, a pending review or unresolved
+        // evidence just because the default or a file association changed.
+        if (this.fileSnapshots.has(filePath) || this.opaqueBaselineFiles.has(filePath) ||
             this.largeFileReminders.has(filePath) || this.hasDirtyDocument(filePath) ||
-            this.hasScanUncertainty(filePath)) { return false; }
+            this.hasScanUncertainty(filePath) || !this.onlyRecordReviewableText()) { return false; }
+        if (state.kind === 'text') {
+            if (!state.readOnly && (state.mode === undefined || (state.mode & 0o222) !== 0) &&
+                this.textEditors.allows(vscode.Uri.file(filePath))) { return false; }
+        } else if (!this.isLargeFileState(state) && !this.isStableUnsupportedState(state)) { return false; }
         const transient = this.isRecording && !this.baselineBuilding && this.restoringEpoch === undefined &&
             !this.baselineTransaction && !this.retainedReviewPaths.has(filePath) &&
             this.unresolvedBaselineFiles.get(filePath) === textFilterReadRaceReason &&
@@ -11173,7 +11182,7 @@ export class DiffTracker {
             if (await this.isUntrackedDirectory(uri)) { continue; }
             if (!this.isCurrentEpoch(epoch)) { return; }
             if (this.isPathIgnored(uri) || this.fileSnapshots.has(filePath) || this.unresolvedBaselineFiles.has(filePath) || this.opaqueBaselineFiles.has(filePath) || this.largeFileReminders.has(filePath)) { continue; }
-            if (vscode.workspace.getConfiguration('diffTracker').get<boolean>('onlyRecordReviewableText', false)) {
+            if (this.onlyRecordReviewableText()) {
                 const state = await this.readFileSnapshot(uri);
                 if (!this.isCurrentEpoch(epoch) || (recheckCurrent && !recheckCurrent())) { return; }
                 if (this.suppressUnsupportedResource(filePath, state)) { continue; }
@@ -16198,6 +16207,7 @@ export class DiffTracker {
                 this.markFileUnavailable(filePath, 'Baseline cannot be read or decoded');
                 return;
             }
+            if (this.suppressUnsupportedResource(filePath, { kind: 'text', content: diskContent, mode: stat.mode })) { return; }
             if (this.snapshotInitialized && this.mayHaveSuppressedResource(filePath)) {
                 this.recordUnresolvedBaseline(filePath, 'Earlier content was not recorded; explicitly reset the baseline to current disk state before text review');
                 return;

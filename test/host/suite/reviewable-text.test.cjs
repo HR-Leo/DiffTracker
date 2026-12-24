@@ -1,9 +1,19 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vscode = require('vscode');
+
+const defaults = [
+    ['manuscript.tex', '\\section{Test}\n', true],
+    ['references.bib', '@misc{sample}\n', true],
+    ['LICENSE', 'Example\n', true],
+    ['readme.md', '# Preview is optional\n', true],
+    ['hidden-binary.txt', Buffer.from([65, 0, 66]), false],
+    ['vector.svg', '<svg/>\n'],
+    ['notebook.ipynb', '{"cells":[],"nbformat":4}', false]
+];
 
 module.exports = async function reviewableTextHost() {
+    const vscode = require('vscode');
     const root = process.env.DIFF_TRACKER_HOST_WORKSPACE;
     const binary = path.join(root, 'reviewable-text-host.pdf');
     const text = path.join(root, 'reviewable-text-host.txt');
@@ -22,6 +32,10 @@ module.exports = async function reviewableTextHost() {
     const config = () => vscode.workspace.getConfiguration('diffTracker');
     const key = 'onlyRecordReviewableText';
     const previous = config().inspect(key)?.globalValue;
+    const extraKey = 'reviewableTextExtensions';
+    const previousExtensions = config().inspect(extraKey)?.globalValue;
+    const fixture = name => path.join(root, name);
+    const original = name => vscode.commands.executeCommand('diffTracker._testOriginalContent', vscode.Uri.file(fixture(name)).fsPath);
     const originalWarning = vscode.window.showWarningMessage;
     const prompts = [];
     let choice;
@@ -38,13 +52,37 @@ module.exports = async function reviewableTextHost() {
     };
     const writeBinary = bytes => fs.writeFileSync(binary, Buffer.from(bytes));
     try {
-        fs.writeFileSync(text, 'baseline\n');
-        writeBinary([0, 1]);
-        await config().update(key, false, vscode.ConfigurationTarget.Global);
+        assert.equal(previous, undefined, 'fresh profile must exercise the manifest default');
+        assert.equal(config().get(key), true);
+        assert.deepEqual(config().get(extraKey), []);
+        // Media Preview added SVG after the minimum supported release. Ask the
+        // workbench itself, independently of the tracker's selector classifier.
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(fixture('vector.svg')));
+        const svgInput = await until('default SVG editor', () => {
+            const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+            return input?.uri?.fsPath === vscode.Uri.file(fixture('vector.svg')).fsPath && input;
+        });
+        assert.ok(svgInput instanceof vscode.TabInputText || svgInput instanceof vscode.TabInputCustom);
+        const svgText = svgInput instanceof vscode.TabInputText;
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
         await vscode.extensions.getExtension('lengmh.code-diff-tracker').activate();
         assert.equal(await vscode.commands.executeCommand('diffTracker.startRecording'), true);
         await until('Ready baseline', async () => (await readState()).baselineState === 'ready');
+        assert.equal((await readState()).effectiveMonitoringScope.mode, 'rules');
+        for (const [name, contents, eligible = svgText] of defaults) {
+            assert.equal(await original(name), eligible ? contents : undefined, `default eligibility of ${name}`);
+        }
+        await config().update(extraKey, ['.svg', '.ipynb', '.txt'], vscode.ConfigurationTarget.Global);
+        assert.equal(await vscode.commands.executeCommand('diffTracker._testClearDiffs'), true);
+        assert.equal(await original('vector.svg'), '<svg/>\n');
+        assert.equal(await original('hidden-binary.txt'), undefined);
+        assert.equal(await original('notebook.ipynb'), '{"cells":[],"nbformat":4}');
+        assert.equal(config().inspect(key)?.globalValue, undefined);
+        console.log(`PASS HOST REVIEWABLE TEXT factory default, SVG text editor=${svgText}, notebook allowance and binary refusal`);
 
+        // Establish a fresh mixed-resource baseline for the cleanup dialog.
+        await config().update(key, false, vscode.ConfigurationTarget.Global);
+        assert.equal(await vscode.commands.executeCommand('diffTracker._testClearDiffs'), true);
         writeBinary([0, 2, 3]);
         fs.writeFileSync(text, 'pending text\n');
         await until('both review kinds', async () => {
@@ -80,7 +118,17 @@ module.exports = async function reviewableTextHost() {
         vscode.window.showWarningMessage = originalWarning;
         await vscode.commands.executeCommand('diffTracker.stopRecording');
         await config().update(key, previous, vscode.ConfigurationTarget.Global);
+        await config().update(extraKey, previousExtensions, vscode.ConfigurationTarget.Global);
+        for (const [name] of defaults) { fs.rmSync(fixture(name), { force: true }); }
         fs.rmSync(binary, { force: true });
         fs.rmSync(text, { force: true });
     }
+};
+
+// The initial scope needs a probeable root. Creating inputs after activation
+// can also deliver delayed create events during the first Windows scan.
+module.exports.seedWorkspace = function seedWorkspace(root) {
+    fs.writeFileSync(path.join(root, 'reviewable-text-host.txt'), 'baseline\n');
+    fs.writeFileSync(path.join(root, 'reviewable-text-host.pdf'), Buffer.from([0, 1]));
+    for (const [name, contents] of defaults) { fs.writeFileSync(path.join(root, name), contents); }
 };

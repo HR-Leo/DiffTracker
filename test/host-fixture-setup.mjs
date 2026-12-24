@@ -201,7 +201,10 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 assert.equal(fs.readFileSync(path.join(workspace,'watched.txt'),'utf8'),'baseline\\n');
             } else if (phase === 'reviewable-text') {
                 assert.equal(path.resolve(options.launchArgs[0]), path.resolve(workspace));
-                assert.deepEqual(fs.readdirSync(workspace), [], 'text-only confirmation needs an isolated workspace');
+                assert.equal(fs.existsSync(settings), false, 'the default scope must be unconfigured');
+                assert.equal(fs.existsSync(path.join(workspace, 'watched.txt')), false, 'text-only workspace is isolated');
+                assert.equal(fs.readFileSync(path.join(workspace, 'manuscript.tex'), 'utf8'), '\\\\section{Test}\\n');
+                assert.deepEqual(fs.readFileSync(path.join(workspace, 'hidden-binary.txt')), Buffer.from([65, 0, 66]));
                 assert.ok(options.launchArgs.some(value=>value.includes('text-only-user-data')),
                     'text-only confirmation needs a fresh host profile');
             } else if (phase === 'lifecycle-diagnostics') {
