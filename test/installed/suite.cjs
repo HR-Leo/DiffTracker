@@ -83,6 +83,13 @@ async function scenario(phase, report) {
     report.productionActivation = true;
     report.vscodeVersion = vscode.version;
     assert.deepEqual(contents(), beforeActivation, 'activation/recovery must never alter workspace file bytes');
+    if (candidate) {
+        const config = vscode.workspace.getConfiguration('diffTracker');
+        const key = 'onlyRecordReviewableText';
+        assert.equal(config.inspect(key)?.defaultValue, true, 'the installed default filters new unsupported resources');
+        assert.equal(config.inspect(key)?.globalValue, legacy ? undefined : false);
+        assert.equal(config.get(key), legacy, 'only the mixed-resource recovery profile opts out');
+    }
     if (phase === 'candidate-first-install') {
         assert.equal(vscode.workspace.getConfiguration('diffTracker').get('autoStartRecording'), false);
         if (fs.existsSync(report.statePath)) {

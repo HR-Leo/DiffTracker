@@ -1,6 +1,8 @@
 import { t } from './l10n';
 import * as vscode from 'vscode';
 import { DiffTracker, TrackChangesEvent } from './diffTracker';
+import { inlineBlockRows, toTrackedFilePath } from './utils/inlineDiffUri';
+import type { DecorationManager } from './decorationManager';
 
 /**
  * Provides CodeLens actions for change blocks
@@ -16,7 +18,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
     private readonly prewarmDelayMs = 20;
     private readonly trackingSubscription: vscode.Disposable;
 
-    constructor(private diffTracker: DiffTracker) {
+    constructor(private diffTracker: DiffTracker, private readonly decorations: Pick<DecorationManager, 'isInlineReviewDisplayed'>) {
         // Refresh CodeLens when diff changes
         this.trackingSubscription = this.diffTracker.onDidTrackChanges((event: TrackChangesEvent) => {
             if (this.disposed) { return; }
@@ -61,54 +63,62 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
             return [];
         }
 
-        if (document.uri.scheme !== 'file') {
+        const inline = document.uri.scheme === 'diff-tracker-inline';
+        if (!inline && document.uri.scheme !== 'file') {
             return [];
         }
 
+        const filePath = inline ? toTrackedFilePath(document.uri.fsPath) : document.uri.fsPath;
+        const reviewToken = this.diffTracker.getReviewToken(filePath);
+        let rows: Map<number, number> | undefined;
+        if (inline) {
+            const view = this.diffTracker.getInlineView(filePath);
+            const change = this.diffTracker.getTrackedChange(filePath);
+            if (!view || !change || change.isDeleted || !reviewToken ||
+                !this.decorations.isInlineReviewDisplayed(document, view, reviewToken) ||
+                view.content !== document.getText().replace(/\r\n/g, '\n')) { return []; }
+            rows = inlineBlockRows(view);
+        }
         const cacheKey = this.getCacheKey(document);
-        const cached = this.lensCache.get(cacheKey);
+        // A virtual projection can keep its version while the review token changes.
+        const cached = inline ? undefined : this.lensCache.get(cacheKey);
         if (cached) {
             return cached;
         }
 
-        const filePath = document.uri.fsPath;
         const blocks = this.diffTracker.getChangeBlocks(filePath);
-        const reviewToken = this.diffTracker.getReviewToken(filePath);
-
         if (blocks.length === 0) {
-            this.lensCache.set(cacheKey, []);
+            if (!inline) { this.lensCache.set(cacheKey, []); }
             return [];
         }
 
         const codeLenses: vscode.CodeLens[] = [];
-
-        // File-level actions at the very top (line 0)
-        const topRange = new vscode.Range(0, 0, 0, 0);
-
-        codeLenses.push(new vscode.CodeLens(topRange, {
-            title: t('↩ Revert All'),
-            command: 'diffTracker.revertAllBlocksInFile',
-            arguments: [filePath, reviewToken],
-            tooltip: t('Revert all changes in this file')
-        }));
-
-        codeLenses.push(new vscode.CodeLens(topRange, {
-            title: t('✓ Keep All'),
-            command: 'diffTracker.keepAllBlocksInFile',
-            arguments: [filePath, reviewToken],
-            tooltip: t('Accept all changes in this file')
-        }));
-
-        codeLenses.push(new vscode.CodeLens(topRange, {
-            title: (blocks.length > 1 ? t('{0} blocks', blocks.length) : t('{0} block', blocks.length)),
-            command: '',
-            arguments: []
-        }));
+        if (!inline) {
+            const topRange = new vscode.Range(0, 0, 0, 0);
+            codeLenses.push(new vscode.CodeLens(topRange, {
+                title: t('↩ Revert All'),
+                command: 'diffTracker.revertAllBlocksInFile',
+                arguments: [filePath, reviewToken],
+                tooltip: t('Revert all changes in this file')
+            }));
+            codeLenses.push(new vscode.CodeLens(topRange, {
+                title: t('✓ Keep All'),
+                command: 'diffTracker.keepAllBlocksInFile',
+                arguments: [filePath, reviewToken],
+                tooltip: t('Accept all changes in this file')
+            }));
+            codeLenses.push(new vscode.CodeLens(topRange, {
+                title: (blocks.length > 1 ? t('{0} blocks', blocks.length) : t('{0} block', blocks.length)),
+                command: '',
+                arguments: []
+            }));
+        }
 
         // Block-level actions
         blocks.forEach((block, index) => {
             // Position CodeLens at the start of the block
-            const line = Math.max(0, block.startLine - 1);
+            const line = rows ? rows.get(block.startLine) : Math.max(0, block.startLine - 1);
+            if (line === undefined) { return; }
             const range = new vscode.Range(line, 0, line, 0);
 
             // "Revert" action
@@ -116,7 +126,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
                 title: t('↩ Revert'),
                 command: 'diffTracker.revertBlock',
                 arguments: [filePath, block.blockId, reviewToken],
-                tooltip: t('Revert this block to original content')
+                tooltip: inline ? t('Revert this block in the source file and save it') : t('Revert this block to original content')
             }));
 
             // "Keep" action
@@ -131,11 +141,11 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
             const totalBlocks = blocks.length;
             const blockNum = index + 1;
 
-            if (totalBlocks > 1) {
+            if (!inline && totalBlocks > 1) {
                 // Previous block
                 if (index > 0) {
                     codeLenses.push(new vscode.CodeLens(range, {
-                        title: '↑',
+                        title: t('↑ Previous'),
                         command: 'diffTracker.goToBlock',
                         arguments: [filePath, blocks[index - 1].blockId],
                         tooltip: t('Go to previous change block')
@@ -144,7 +154,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
 
                 // Block counter
                 codeLenses.push(new vscode.CodeLens(range, {
-                    title: `${blockNum} of ${totalBlocks}`,
+                    title: `${blockNum} / ${totalBlocks}`,
                     command: '',
                     arguments: []
                 }));
@@ -152,7 +162,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
                 // Next block
                 if (index < totalBlocks - 1) {
                     codeLenses.push(new vscode.CodeLens(range, {
-                        title: '↓',
+                        title: t('↓ Next'),
                         command: 'diffTracker.goToBlock',
                         arguments: [filePath, blocks[index + 1].blockId],
                         tooltip: t('Go to next change block')
@@ -161,7 +171,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
             }
         });
 
-        this.lensCache.set(cacheKey, codeLenses);
+        if (!inline) { this.lensCache.set(cacheKey, codeLenses); }
         return codeLenses;
     }
 

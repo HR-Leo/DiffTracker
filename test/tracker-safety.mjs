@@ -1,6 +1,7 @@
 import { englishL10n } from './english-l10n-fixture.mjs';
 import { registerEmptyWindowGit } from './empty-window-git.mjs';
 import { registerLargeFileReminders } from './large-file-reminders.mjs';
+import { symlinkSkipReason } from './symlink-probe.cjs';
 import { registerIssue41SelectedOpaque } from './issue41-selected-opaque.mjs';
 import { registerIssue41GitResume } from './issue41-git-resume.mjs';
 import { registerIssue41AckRecovery } from './issue41-ack-recovery.mjs';
@@ -33,8 +34,18 @@ fs.mkdirSync(path.join(root, 'case-probe'));
 const faults = new Map();
 const barriers = new Map();
 function deferred() { let resolve; const promise=new Promise(r=>{resolve=r;}); return {promise,resolve}; }
-function pause(p,operation) { const entered=deferred(),release=deferred(); barriers.set(`${p}:${operation}`,{entered,release}); return {entered:entered.promise,release:release.resolve}; }
-async function boundary(p,operation) { const key=`${p}:${operation}`, barrier=barriers.get(key); if(barrier){barriers.delete(key); barrier.entered.resolve(); await barrier.release.promise;} }
+function pause(p, operation, matches) {
+    const entered = deferred(), release = deferred();
+    barriers.set(`${p}:${operation}`, { entered, release, matches });
+    return { entered: entered.promise, release: release.resolve };
+}
+async function boundary(p, operation, bytes) {
+    const key = `${p}:${operation}`, barrier = barriers.get(key);
+    if (!barrier || (barrier.matches && !barrier.matches(bytes))) { return; }
+    barriers.delete(key);
+    barrier.entered.resolve();
+    await barrier.release.promise;
+}
 const policyNativeOpen=fs.promises.open;
 fs.promises.open=async(target,...args)=>{
     const handle=await policyNativeOpen(target,...args);
@@ -51,6 +62,9 @@ let watchExclude=[];
 let listedFiles=[];
 let listedIgnores=[];
 let vscodeExcludes={};
+// Mixed-resource fixtures exercise both text and opaque paths intentionally.
+// The default-policy cases below use the extension's unconfigured fallback.
+let mixedResourceFixture = true;
 let workspaceChanged;
 let configurationChanged;
 let workspaceFilesCreated;
@@ -152,7 +166,7 @@ function document(p) {
     fault(p, 'open');
     const text = fs.readFileSync(p, 'utf8');
     doc = {
-        uri: Uri.file(p), text, isDirty: false, version: 1,
+        uri: Uri.file(p), text, isDirty: false, version: 1, eol: text.includes('\r\n') ? 2 : 1,
         getText() { return this.text; },
         get lineCount() { return this.text.split('\n').length; },
         lineAt(i) {
@@ -161,6 +175,10 @@ function document(p) {
             return { text: lines[i], range: new Range(i,0,i,lines[i].length), rangeIncludingLineBreak:new Range(new Position(i,0),end) };
         },
         async save() {
+            if (!this.isDirty) {
+                await boundary(p, 'cleanSave');
+                return !fault(p, 'sessionReadonly');
+            }
             counters.save++;
             await boundary(p,'save');
             if (fault(p,'save') === false) return false;
@@ -170,6 +188,8 @@ function document(p) {
     docs.push(doc); return doc;
 }
 const vscode = {
+    version: '1.80.2',
+    extensions: { all: [] },
     EventEmitter: Emitter, Uri, Range, Position, WorkspaceEdit,
     ConfigurationTarget: { Global:1, Workspace:2, WorkspaceFolder:3 },
     RelativePattern:class {
@@ -179,9 +199,29 @@ const vscode = {
         }
     },
     FileType: { File:1, Directory:2, SymbolicLink:64 },
+    FilePermission: { Readonly: 1 },
+    EndOfLine: { LF: 1, CRLF: 2 },
     FileSystemError: { FileNotFound:()=>error('FileNotFound'), NoPermissions:()=>error('NoPermissions') },
-    window: { showWarningMessage:async()=>undefined, showErrorMessage:async()=>undefined },
+    ViewColumn: { Beside: -2 },
+    window: {
+        showWarningMessage:async()=>undefined, showErrorMessage:async()=>undefined,
+        visibleTextEditors: [],
+        async showTextDocument(doc) {
+            await boundary(doc.uri.fsPath, 'show');
+            return {
+                document: doc,
+                async edit(change) {
+                    const edit = new WorkspaceEdit();
+                    change({ replace: (range, text) => edit.replace(doc.uri, range, text) });
+                    // A session-readonly editor can acknowledge an edit without changing its model.
+                    if (fault(doc.uri.fsPath, 'sessionReadonly')) { return true; }
+                    return vscode.workspace.applyEdit(edit);
+                }
+            };
+        }
+    },
     workspace: {
+        isTrusted: true,
         textDocuments: docs,
         workspaceFolders:[{ uri:Uri.file(root), name:'test' }],
         getWorkspaceFolder:uri => {
@@ -190,7 +230,8 @@ const vscode = {
             return relative!=='..'&&!relative.startsWith(`..${path.sep}`)&&!path.isAbsolute(relative)
                 ? { uri:Uri.file(root), name:'test' } : undefined;
         },
-        getConfiguration:()=>({ get:(key, fallback)=>key==='onlyTrackAutomatedChanges'?automationOnly:key==='watchExclude'?watchExclude:key in vscodeExcludes?vscodeExcludes[key]:fallback }),
+        getConfiguration:()=>({ get:(key, fallback)=>key==='onlyTrackAutomatedChanges'?automationOnly:key==='watchExclude'?watchExclude:
+            key in vscodeExcludes?vscodeExcludes[key]:key==='onlyRecordReviewableText' && mixedResourceFixture?false:fallback }),
         onDidChangeTextDocument:noopEvent, onDidOpenTextDocument:noopEvent,
         onWillSaveTextDocument:noopEvent, onDidSaveTextDocument:noopEvent,
         onDidCreateFiles:handler=>{workspaceFilesCreated=handler;return {dispose(){}};},
@@ -219,9 +260,10 @@ const vscode = {
             return true;
         },
         fs: {
-            async stat(uri) { await boundary(uri.fsPath,'stat'); fault(uri.fsPath,'stat'); const stat=fs.statSync(uri.fsPath); return {type:stat.isDirectory()?2:1,size:fault(uri.fsPath,'size')??stat.size,mtime:fault(uri.fsPath,'mtime')??stat.mtimeMs}; },
+            isWritableFileSystem: scheme => scheme === 'file',
+            async stat(uri) { await boundary(uri.fsPath,'stat'); fault(uri.fsPath,'stat'); const stat=fs.statSync(uri.fsPath); return {type:stat.isDirectory()?2:1,permissions:fault(uri.fsPath,'permissions'),size:fault(uri.fsPath,'size')??stat.size,mtime:fault(uri.fsPath,'mtime')??stat.mtimeMs}; },
             async readFile(uri) { fault(uri.fsPath,'read'); const bytes=new Uint8Array(fs.readFileSync(uri.fsPath)); await boundary(uri.fsPath,'read'); return bytes; },
-            async writeFile(uri, bytes) { counters.write++; fault(uri.fsPath,'write'); await boundary(uri.fsPath,'write'); fs.writeFileSync(uri.fsPath,bytes); },
+            async writeFile(uri, bytes) { counters.write++; fault(uri.fsPath,'write'); await boundary(uri.fsPath,'write',bytes); fs.writeFileSync(uri.fsPath,bytes); },
             async createDirectory(uri) { fs.mkdirSync(uri.fsPath,{recursive:true}); },
             async delete(uri) { await boundary(uri.fsPath,'delete'); fault(uri.fsPath,'delete'); fs.rmSync(uri.fsPath); await boundary(uri.fsPath,'afterDelete'); },
             async rename(source, target, options) {
@@ -266,17 +308,15 @@ if (realBoundedFileRead) {
 }
 const tests=[];
 function test(name,run) { tests.push({name,run}); }
-// Only an explicit capability probe may skip a case. Errors during the
-// actual replacement, tracker action or cleanup must still fail the test.
 class SymlinkUnavailable extends Error {}
-function requireSymlink(target, probe, type = 'file') {
-    try {
-        fs.symlinkSync(target, probe, type);
-    } catch (error) {
-        if (error.code !== 'EPERM' && error.code !== 'EACCES') { throw error; }
-        throw new SymlinkUnavailable(`${type} symlink creation denied: ${error.code}`);
+function requireSymlink(target, probe, type) {
+    const reason = symlinkSkipReason(target, probe, type);
+    if (reason) { throw new SymlinkUnavailable(reason); }
+}
+function requireWindowsSymlink(target, linkPath, type) {
+    if (process.platform === 'win32') {
+        requireSymlink(target, `${linkPath}.symlink-probe`, type);
     }
-    fs.unlinkSync(probe);
 }
 const succeeded = r => r===true || r?.status==='success';
 let tracker;
@@ -1018,14 +1058,402 @@ test('DT-09 destructive recovery requires manual deletion and retains its record
     fs.writeFileSync(p,'new external work');assert.equal((await tracker.undoLastRevert()).succeeded,0);assert.equal(disk(p),'new external work');
     fs.unlinkSync(p);assert.equal((await tracker.undoLastRevert()).succeeded,1);assert.equal(tracker.revertHistory.length,0);
 });
-test('DT-09 block recovery restores only the dirty buffer and never saves it',async()=>{
+test('DT-09 legacy buffer recovery restores only the dirty buffer and never saves it',async()=>{
     const p=file(); seed(p,'base\n','changed\n'); await scan(p); const block=tracker.getChangeBlocks(p)[0];
-    assert.ok(succeeded(await tracker.revertBlock(p,block.blockId))); const doc=document(p);
+    assert.ok(block);
+    const item=tracker.createRevertItem(p,{exists:true,content:'changed\n'},{exists:true,content:'base\n'},'buffer');
+    assert.ok(await tracker.prepareRevertRecord([item]));
+    const doc=document(p);doc.text='base\n';doc.version++;doc.isDirty=true;
     assert.equal(doc.getText(),'base\n'); assert.equal(doc.isDirty,true); assert.equal(disk(p),'changed\n');
     const beforeSave=counters.save; const undo=await tracker.undoLastRevert();
     assert.equal(undo.succeeded,1); assert.equal(doc.getText(),'changed\n'); assert.equal(doc.isDirty,true);
     assert.equal(disk(p),'changed\n'); assert.equal(counters.save,beforeSave);
 });
+test('ISSUE-100 partial Revert saves just its selected change and disk recovery restores it', async () => {
+    const target = file(), sibling = file();
+    seed(target, 'first\nmiddle\nlast\n', 'FIRST\nmiddle\nLAST\n');
+    seed(sibling, 'old', 'disk');
+    await scan(target);
+    const other = document(sibling);
+    other.text = 'unrelated dirty editor'; other.isDirty = true;
+    const saves = counters.save;
+    const result = await tracker.revertBlock(target, tracker.getChangeBlocks(target)[0].blockId);
+    assert.equal(result.status, 'success', result.reason);
+    assert.equal(counters.save, saves + 1);
+    assert.equal(document(target).isDirty, false);
+    assert.equal(disk(target), 'first\nmiddle\nLAST\n');
+    assert.equal(pending(target).currentContent, disk(target));
+    assert.equal(tracker.getChangeBlocks(target).length, 1);
+    assert.equal(tracker.revertHistory.at(-1).items[0].saveMode, 'disk');
+    assert.equal((await tracker.undoLastRevert()).succeeded, 1);
+    assert.equal(disk(target), 'FIRST\nmiddle\nLAST\n');
+    assert.equal(other.isDirty, true);
+    assert.equal(other.getText(), 'unrelated dirty editor');
+    assert.equal(disk(sibling), 'disk');
+});
+for (const [key, value, suffix, shouldSave] of [
+    ['trimTrailingWhitespace', true, '  \n', false],
+    ['insertFinalNewline', true, '', false],
+    ['trimFinalNewlines', true, '\n\n', false],
+    ['formatOnSave', true, '\n', false],
+    ['codeActionsOnSave', { 'source.fixAll': 'explicit' }, '\n', false],
+    ['codeActionsOnSave', ['source.organizeImports'], '\n', false],
+    ['codeActionsOnSave', { 'source.fixAll': 'never' }, '\n', true],
+    ['trimTrailingWhitespace', true, '\n', true],
+    ['insertFinalNewline', true, '\n', true],
+    ['trimFinalNewlines', true, '\n', true]
+]) {
+    test(`ISSUE-100 block Revert preflights ${key} ${JSON.stringify(value)} with suffix ${JSON.stringify(suffix)}`, async () => {
+        const p = file();
+        const original = 'before\nmiddle\nlast\n';
+        const current = 'AFTER\nmiddle\nLAST' + suffix;
+        seed(p, original, current); await scan(p);
+        const doc = document(p), token = tracker.getReviewToken(p);
+        const [block, other] = tracker.getChangeBlocks(p);
+        assert.ok(block && other);
+        vscodeExcludes = { [key]: value };
+        const before = { ...counters };
+        const result = await tracker.revertBlock(p, block.blockId, token);
+        assert.equal(result.status, shouldSave ? 'success' : 'conflict', result.reason);
+        const expected = shouldSave ? current.replace('AFTER', 'before') : current;
+        assert.equal(doc.getText(), expected);
+        assert.equal(disk(p), expected);
+        assert.equal(doc.isDirty, false);
+        assert.equal(counters.apply, before.apply + Number(shouldSave));
+        assert.equal(counters.save, before.save + Number(shouldSave));
+        assert.equal(tracker.revertHistory.length, Number(shouldSave));
+        if (!shouldSave) { assert.deepEqual(tracker.getReviewToken(p), token); }
+    });
+}
+for (const scenario of ['save false', 'save throws', 'disk changed', 'new input', 'save participant', 'replace during readback']) {
+    test(`ISSUE-100 block Revert retains review and recovery on ${scenario}`, async () => {
+        const target = file(), storage = file('storage');
+        tracker.storageUri = Uri.file(storage);
+        seed(target, 'base\n', 'changed\n'); await scan(target);
+        const doc = document(target), save = doc.save.bind(doc);
+        const apply = vscode.workspace.applyEdit;
+        const before = counters.save;
+        if (scenario === 'save false') { faults.set(target, {save:false}); }
+        if (scenario === 'save throws') { faults.set(target, {save:error('EACCES')}); }
+        if (scenario === 'disk changed' || scenario === 'new input') {
+            vscode.workspace.applyEdit = async edit => {
+                const applied = await apply(edit);
+                if (scenario === 'disk changed') { fs.writeFileSync(target, 'concurrent external text'); }
+                else { doc.text = 'later typing'; doc.version++; }
+                return applied;
+            };
+        }
+        if (scenario === 'save participant' || scenario === 'replace during readback') {
+            doc.save = async () => {
+                if (scenario === 'save participant') { doc.text = 'participant output'; doc.version++; }
+                const saved = await save();
+                if (scenario === 'replace during readback') { fs.writeFileSync(target, 'new external work'); }
+                return saved;
+            };
+        }
+        try {
+            const result = await tracker.revertBlock(target, tracker.getChangeBlocks(target)[0].blockId);
+            assert.notEqual(result.status, 'success', scenario);
+            assert.equal(result.bufferChanged, true);
+            assert.equal(tracker.getOriginalContent(target), 'base\n');
+            assert.ok(pending(target));
+            assert.equal(tracker.revertHistory.length, 1);
+            assert.equal(JSON.parse(disk(path.join(storage, 'session-state.json'))).revertHistory[0].items[0].saveMode, 'disk');
+            if (scenario === 'new input' || scenario === 'disk changed') { assert.equal(counters.save, before); }
+            const expected = {'disk changed':'concurrent external text', 'save participant':'participant output',
+                'replace during readback':'new external work'}[scenario] ?? 'changed\n';
+            assert.equal(disk(target), expected);
+            if (scenario === 'new input') { assert.equal(doc.getText(), 'later typing'); }
+        } finally { vscode.workspace.applyEdit = apply; }
+    });
+}
+for (const kind of ['file','block','new','deleted','stopped']) {
+    test(`ISSUE-100 Undo Last Keep restores a ${kind} review without source edits`, async () => {
+        const target = file(), storage = file('storage');
+        tracker.storageUri = Uri.file(storage);
+        const original = 'first\nmiddle\nlast\n', edited = 'FIRST\nmiddle\nLAST\n';
+        if (kind === 'new') {
+            fs.writeFileSync(target, edited);
+            await tracker.onExternalFileCreated(Uri.file(target));
+        } else {
+            seed(target, original, edited);
+            if (kind === 'deleted') { fs.unlinkSync(target); }
+            await scan(target);
+        }
+        if (kind === 'stopped') { tracker.stopRecording(); }
+        const before = tracker.getReviewToken(target);
+        if (kind !== 'deleted') { fs.utimesSync(target, 1, 1); }
+        const calls = [counters.apply, counters.save];
+        const kept = kind === 'block' ? await tracker.keepBlock(target, tracker.getChangeBlocks(target)[0].blockId)
+            : await tracker.keepAllChangesInFile(target);
+        assert.equal(kept.status, 'success', kept.reason);
+        assert.equal(tracker.getUndoKeepTarget(), target);
+        const undone = await tracker.undoLastKeep();
+        assert.equal(undone.status, 'success', undone.reason);
+        assert.deepEqual(tracker.getReviewToken(target), before);
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        assert.equal(await tracker.undoLastKeep(), undefined);
+        assert.deepEqual([counters.apply, counters.save], calls);
+        assert.equal(fs.existsSync(target), kind !== 'deleted');
+        if (kind !== 'deleted') {
+            assert.equal(disk(target), edited);
+            assert.equal(fs.statSync(target).mtimeMs, 1000, 'Keep and its undo never rewrote the source file');
+        }
+        assert.equal(tracker.baselineExistingFiles.has(target), kind !== 'new');
+        assert.equal(await tracker.flushPendingPersistence(), true);
+        await tracker.dispose();
+        tracker = new DiffTracker(Uri.file(storage));
+        assert.equal(await tracker.restorePersistedState(), 'restored');
+        assert.equal(tracker.getOriginalContent(target), kind === 'new' ? '' : original);
+        assert.ok(pending(target));
+    });
+}
+for (const event of ['write', 'delete', 'unavailable']) {
+    test(`ISSUE-100 Undo Last Keep preserves a late ${event} at baseline publication`, async () => {
+        const target = file();
+        tracker.storageUri = Uri.file(file('storage'));
+        seed(target, 'old', 'accepted');
+        await scan(target);
+        assert.equal((await tracker.keepAllChangesInFile(target)).status, 'success');
+        const listener = tracker.onDidChangeBaselineState(state => {
+            if (state !== 'ready') { return; }
+            listener.dispose();
+            if (event === 'write') { fs.writeFileSync(target, 'newer'); }
+            if (event === 'delete') { fs.unlinkSync(target); }
+            if (event === 'unavailable') { tracker.markFileUnavailable(target, 'New evidence after commit'); }
+        });
+        const result = await tracker.undoLastKeep();
+        assert.equal(result.status, 'success', result.reason);
+        assert.equal(tracker.getOriginalContent(target), 'old');
+        assert.equal(tracker.getUndoKeepTarget(), undefined);
+        if (event === 'unavailable') {
+            assert.equal(pending(target)?.unavailableReason, 'New evidence after commit');
+        } else if (event === 'delete') {
+            assert.equal(pending(target)?.isDeleted, true);
+        } else {
+            assert.equal(pending(target)?.currentContent, 'newer');
+        }
+    });
+}
+for (const scenario of ['dirty','new bytes','epoch','persistence','batch']) {
+    test(`ISSUE-100 Undo Last Keep refuses ${scenario} without overwriting source or accepted baseline`, async () => {
+        const target=file(), storage=file('storage'); tracker.storageUri=Uri.file(storage);
+        seed(target,'old','accepted'); await scan(target);
+        if (scenario === 'batch') { assert.equal((await tracker.keepAllChanges()).succeeded,1); }
+        else { assert.equal((await tracker.keepAllChangesInFile(target)).status,'success'); }
+        if (scenario === 'dirty') { document(target).text='my later typing'; document(target).isDirty=true; }
+        if (scenario === 'new bytes') { fs.writeFileSync(target,'new bytes'); }
+        if (scenario === 'epoch') { tracker.advanceEpoch(); }
+        if (scenario === 'persistence') { faults.set(path.join(storage,'session-state.tmp.json'),{write:error('EACCES')}); }
+        fs.utimesSync(target, 1, 1);
+        const before=[counters.apply, counters.save];
+        const result=await tracker.undoLastKeep();
+        assert.notEqual(result?.status,'success');
+        assert.equal(tracker.getOriginalContent(target),'accepted');
+        assert.equal(disk(target),scenario==='new bytes'?'new bytes':'accepted');
+        if (scenario==='dirty') { assert.equal(document(target).getText(),'my later typing'); }
+        assert.deepEqual([counters.apply, counters.save],before);
+        assert.equal(fs.statSync(target).mtimeMs, 1000);
+        if (scenario==='epoch'||scenario==='batch') { assert.equal(tracker.getUndoKeepTarget(),undefined); }
+        faults.clear();
+    });
+}
+for (const save of [false, true]) {
+    test(`ISSUE-101 current-side edit uses the real text model with save=${save}`, async () => {
+        const p = file(), sibling = file();
+        seed(p, 'base\r\n', 'changed\r\n'); await scan(p);
+        seed(sibling, 'before', 'other');
+        const dirty = document(sibling);
+        dirty.text = 'unrelated input'; dirty.isDirty = true;
+        const token = tracker.getReviewToken(p);
+        const draft = await tracker.prepareCurrentTextEdit(token);
+        assert.equal(draft.document, document(p));
+        assert.equal(draft.content, 'changed\r\n');
+        const before = { ...counters };
+        const result = await tracker.applyCurrentTextEdit(draft, '雪\nsecond\n', save);
+        assert.equal(result.status, 'success', result.reason);
+        assert.equal(result.bufferChanged, true);
+        assert.equal(counters.apply, before.apply + 1);
+        assert.equal(counters.save, before.save + Number(save));
+        assert.equal(counters.write, before.write);
+        assert.equal(document(p).getText(), '雪\r\nsecond\r\n');
+        assert.equal(document(p).isDirty, !save);
+        assert.equal(disk(p), save ? document(p).getText() : 'changed\r\n');
+        assert.equal(tracker.getOriginalContent(p), 'base\r\n');
+        assert.equal(pending(p).currentContent, document(p).getText());
+        assert.equal(disk(sibling), 'other');
+        assert.equal(dirty.getText(), 'unrelated input');
+        assert.equal((await tracker.applyCurrentTextEdit(draft, 'stale retry', true)).status, 'conflict');
+        assert.equal(counters.apply, before.apply + 1);
+    });
+}
+for (const save of [false, true]) {
+    test(`ISSUE-101 session-readonly editor refuses a draft without changing the buffer or disk (save=${save})`, async () => {
+        const p = file();
+        seed(p, 'base\n', 'changed\n'); await scan(p);
+        const token = tracker.getReviewToken(p), doc = document(p), version = doc.version;
+        const draft = await tracker.prepareCurrentTextEdit(token);
+        faults.set(p, { sessionReadonly: true });
+        const before = { ...counters };
+        const result = await tracker.applyCurrentTextEdit(draft, 'must not be written', save);
+        assert.equal(result.status, 'conflict');
+        assert.equal(doc.getText(), 'changed\n');
+        assert.equal(doc.version, version);
+        assert.equal(doc.isDirty, false);
+        assert.equal(disk(p), 'changed\n');
+        assert.equal(counters.save, before.save);
+        assert.deepEqual(tracker.getReviewToken(p), token);
+    });
+}
+test('ISSUE-101 a new edit during background writability checks must not be replaced or saved', async () => {
+    const p = file();
+    seed(p, 'base\n', 'changed\n'); await scan(p);
+    const doc = document(p), token = tracker.getReviewToken(p);
+    const draft = await tracker.prepareCurrentTextEdit(token);
+    const gate = pause(p, 'cleanSave');
+    const before = { ...counters };
+    const operation = tracker.applyCurrentTextEdit(draft, 'obsolete', true);
+    try {
+        await Promise.race([gate.entered, operation.then(() => { throw new Error('Background check was bypassed'); })]);
+        doc.text = 'typing during check'; doc.version++; doc.isDirty = true;
+    } finally { gate.release(); }
+    assert.equal((await operation).status, 'conflict');
+    assert.equal(doc.getText(), 'typing during check');
+    assert.equal(disk(p), 'changed\n');
+    assert.equal(counters.apply, before.apply);
+    assert.equal(counters.save, before.save);
+});
+test('ISSUE-101 visible source uses its own editor and honors a session lock without a save probe', async () => {
+    const p = file();
+    seed(p, 'base\n', 'changed\n'); await scan(p);
+    const doc = document(p), token = tracker.getReviewToken(p);
+    const draft = await tracker.prepareCurrentTextEdit(token);
+    const save = doc.save;
+    doc.save = async () => { throw new Error('do not probe a visible model'); };
+    vscode.window.visibleTextEditors.push(await vscode.window.showTextDocument(doc));
+    faults.set(p, { sessionReadonly: true });
+    try {
+        const result = await tracker.applyCurrentTextEdit(draft, 'must not be written', true);
+        assert.equal(result.status, 'conflict');
+        assert.equal(doc.getText(), 'changed\n');
+        assert.equal(doc.isDirty, false);
+        assert.equal(disk(p), 'changed\n');
+    } finally {
+        vscode.window.visibleTextEditors.pop();
+        doc.save = save;
+    }
+});
+for (const event of ['stop', 'dirty', 'version', 'closed', 'baseline', 'disk', 'missing', 'read-only',
+    'unreported disk write during edit', 'permission revoked during edit',
+    'untrusted', 'navigation', 'binary', 'BOM', 'oversize', 'save failure', 'save participant', 'late typing']) {
+    test(`ISSUE-101 current-side edit refuses ${event} and preserves newer work`, async () => {
+        const p = file();
+        seed(p, 'base\n', 'changed\n'); await scan(p);
+        const token = tracker.getReviewToken(p), doc = document(p);
+        const draft = await tracker.prepareCurrentTextEdit(token);
+        assert.ok(draft);
+        const apply = vscode.workspace.applyEdit;
+        let input = 'proposed';
+        if (event === 'stop') { tracker.stopRecording(); }
+        if (event === 'dirty') { doc.text = 'my unsaved edit'; doc.isDirty = true; }
+        if (event === 'version') { doc.version += 2; }
+        if (event === 'closed') { doc.isClosed = true; }
+        if (event === 'baseline') { tracker.fileSnapshots.set(p, 'another baseline'); }
+        if (event === 'disk') { fs.writeFileSync(p, 'newer disk'); }
+        if (event === 'missing') { fs.unlinkSync(p); }
+        if (event === 'read-only') { faults.set(p, { permissions: vscode.FilePermission.Readonly }); }
+        if (event === 'untrusted') { vscode.workspace.isTrusted = false; }
+        if (event === 'binary') { input = '\0not text'; }
+        if (event === 'BOM') { input = '\ufeffunsupported'; }
+        if (event === 'oversize') { input = '汉'.repeat(2 * 1024 * 1024); }
+        if (event === 'save failure') { faults.set(p, { save: false }); }
+        if (event === 'save participant') {
+            const save = doc.save.bind(doc);
+            doc.save = () => {
+                if (doc.isDirty) { doc.text = 'formatted'; doc.version++; }
+                return save();
+            };
+        }
+        if (event === 'unreported disk write during edit' || event === 'permission revoked during edit') {
+            vscode.workspace.applyEdit = async edit => {
+                const applied = await apply(edit);
+                if (event === 'permission revoked during edit') {
+                    faults.set(p, { permissions: vscode.FilePermission.Readonly });
+                } else {
+                    fs.writeFileSync(p, 'outside\n'); // Same length as "changed\n".
+                }
+                return applied;
+            };
+        }
+        if (event === 'late typing') {
+            vscode.workspace.applyEdit = async edit => {
+                const applied = await apply(edit);
+                doc.text = 'typed during edit'; doc.version++;
+                return applied;
+            };
+        }
+        const before = { ...counters };
+        try {
+            const result = await tracker.applyCurrentTextEdit(draft, input, true, () => event !== 'navigation');
+            assert.notEqual(result.status, 'success');
+            const edited = ['save failure', 'save participant', 'late typing',
+                'unreported disk write during edit', 'permission revoked during edit'].includes(event);
+            assert.equal(counters.apply, before.apply + Number(edited));
+            assert.equal(counters.save, before.save + Number(['save failure', 'save participant'].includes(event)));
+            if (edited) { assert.equal(result.bufferChanged, true); }
+            if (event === 'missing') { assert.equal(fs.existsSync(p), false); }
+            else if (event === 'unreported disk write during edit') { assert.equal(disk(p), 'outside\n'); }
+            else { assert.equal(disk(p), event === 'disk' ? 'newer disk' : event === 'save participant' ? 'formatted' : 'changed\n'); }
+            if (event === 'dirty') { assert.equal(doc.getText(), 'my unsaved edit'); }
+            if (event === 'late typing') { assert.equal(doc.getText(), 'typed during edit'); }
+            assert.equal(tracker.getOriginalContent(p), event === 'baseline' ? 'another baseline' : 'base\n');
+            if (['missing', 'disk', 'read-only', 'untrusted', 'stop', 'dirty', 'closed', 'baseline'].includes(event)) {
+                assert.equal(await tracker.prepareCurrentTextEdit(token), undefined);
+            }
+        } finally { vscode.workspace.applyEdit = apply; vscode.workspace.isTrusted = true; }
+    });
+}
+for (const source of ['block', 'webview']) {
+    for (const observation of ['unchanged', 'own save', 'external bytes', 'later editor']) {
+        test(`ISSUE-100 ISSUE-101 ${source} verifies a dirty watcher notification with ${observation}`, async () => {
+            const p = file();
+            seed(p, 'base\n', 'changed\n'); await scan(p);
+            const token = tracker.getReviewToken(p), doc = document(p);
+            const draft = source === 'webview' ? await tracker.prepareCurrentTextEdit(token) : undefined;
+            const apply = vscode.workspace.applyEdit;
+            const save = doc.save.bind(doc);
+            const calls = counters.save;
+            try {
+                if (observation === 'own save') {
+                    doc.save = async () => {
+                        if (!doc.isDirty) { return save(); }
+                        fs.writeFileSync(p, doc.getText());
+                        await tracker.onExternalFileChanged(doc.uri);
+                        return save();
+                    };
+                } else {
+                    vscode.workspace.applyEdit = async edit => {
+                        const result = await apply(edit);
+                        if (observation === 'external bytes') { fs.writeFileSync(p, 'external version\n'); }
+                        if (observation === 'later editor') { doc.version += 2; }
+                        await tracker.onExternalFileChanged(doc.uri);
+                        // A second writer returning to the original bytes must
+                        // not cancel a conflict that was actually observed.
+                        if (observation === 'external bytes') { fs.writeFileSync(p, 'changed\n'); }
+                        return result;
+                    };
+                }
+                const result = draft ? await tracker.applyCurrentTextEdit(draft, 'draft\n', true)
+                    : await tracker.revertBlock(p, tracker.getChangeBlocks(p)[0].blockId, token);
+                const expected = ['own save', 'unchanged'].includes(observation);
+                assert.equal(result.status === 'success', expected, result.reason);
+                assert.equal(counters.save, calls + Number(expected));
+                assert.equal(disk(p), expected ? (draft ? 'draft\n' : 'base\n') : 'changed\n');
+                assert.equal(doc.isDirty, !expected);
+            } finally { vscode.workspace.applyEdit = apply; }
+        });
+    }
+}
 test('DT-09 persisted recovery history survives reload and restores the reviewed file',async()=>{
     const p=file(); seed(p,'baseline','changed'); await scan(p);
     const storage=path.join(root,`storage-${index++}`); tracker.storageUri=Uri.file(storage);
@@ -1423,7 +1851,11 @@ for(const symlink of [false,true]) test(`DT-03 ${symlink?'symlink escape':'outsi
     const outside=fs.mkdtempSync(path.join(os.tmpdir(),'difftracker-outside-'));
     try {
         const target=path.join(outside,'victim.m'); fs.writeFileSync(target,'outside user content');
-        const p=symlink?file('link.m'):target; if(symlink) fs.symlinkSync(target,p);
+        const p=symlink?file('link.m'):target;
+        if (symlink) {
+            requireWindowsSymlink(target, p);
+            fs.symlinkSync(target, p);
+        }
         tracker.fileSnapshots.set(p,'review baseline'); tracker.baselineExistingFiles.add(p);
         tracker.updateTrackedDiff(p,'outside user content'); const before={...counters};
         assert.equal(succeeded(await tracker.revertFile(p)),false); assert.equal(succeeded(await tracker.keepAllChangesInFile(p)),false);
@@ -1497,8 +1929,8 @@ for(const order of [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]) {
             else {
                 assert.ok(succeeded(await tracker.revertBlock(p,block.blockId)));remaining.splice(remaining.indexOf(id),1);
                 assert.equal(document(p).getText(),render(remaining),'Revert edits the buffer');
-                assert.equal(disk(p),before,'hunk Revert preserves existing unsaved behavior');
-                assert.ok(await document(p).save());await scan(p);
+                assert.equal(disk(p),render(remaining),'hunk Revert saves only the selected change');
+                assert.equal(document(p).isDirty,false);await scan(p);
             }
             assert.equal(tracker.getOriginalContent(p),render(accepted),'only selected Keep enters baseline');
             assert.equal(disk(p),render(remaining),'only selected Revert changes working file');
@@ -2732,7 +3164,7 @@ for(const action of ['revert','undo']) for(const transition of ['branch','operat
     await gate.entered;tracker.observeGitContext({...context,...(transition==='branch'?{headName:'other'}:{inProgress:true})});gate.release();
     const outcome=await operation,result=action==='undo'?outcome.results[0]:outcome;
     assert.equal(result.status,'conflict');assert.equal(result.bufferChanged,true);assert.equal(tracker.revertHistory.length,1);
-    assert.equal(disk(p),'changed\n');assert.equal(document(p).isDirty,true);
+    assert.equal(disk(p),action==='undo'?'base\n':'changed\n');assert.equal(document(p).isDirty,true);
 });
 for(const action of ['revert','undo']) test(`DT-08 late block ${action} completion cannot mutate new-session review or flags`,async()=>{
     const p=file();seed(p,'base\n','changed\n');await scan(p);const block=tracker.getChangeBlocks(p)[0];
@@ -2752,18 +3184,18 @@ test('DT-04 block Revert revalidates after recovery persistence before touching 
     const doc=document(p);doc.text='new editor work';doc.isDirty=true;doc.version++;gate.release();
     assert.equal((await operation).status,'conflict');assert.equal(counters.apply,before);assert.equal(doc.getText(),'new editor work');
 });
-test('DT-09 buffer Undo retains recovery if baseline changes during apply',async()=>{
+test('DT-09 saved block Undo retains recovery if baseline changes during apply',async()=>{
     const p=file();seed(p,'base\n','changed\n');await scan(p);await tracker.revertBlock(p,tracker.getChangeBlocks(p)[0].blockId);
     const gate=pause(p,'apply'),operation=tracker.undoLastRevert();await gate.entered;
     tracker.fileSnapshots.set(p,'replacement baseline');gate.release();const result=(await operation).results[0];
     assert.equal(result.status,'conflict');assert.equal(result.bufferChanged,true);assert.equal(tracker.revertHistory.length,1);
-    assert.equal(tracker.getOriginalContent(p),'replacement baseline');assert.equal(disk(p),'changed\n');
+    assert.equal(tracker.getOriginalContent(p),'replacement baseline');assert.equal(disk(p),'base\n');
 });
-test('DT-09 buffer Undo reports changed buffer when applyEdit throws after mutation',async()=>{
+test('DT-09 saved block Undo reports changed buffer when applyEdit throws after mutation',async()=>{
     const p=file();seed(p,'base\n','changed\n');await scan(p);await tracker.revertBlock(p,tracker.getChangeBlocks(p)[0].blockId);
     faults.set(p,{afterApply:error('after edit')});const result=(await tracker.undoLastRevert()).results[0];
     assert.equal(result.status,'failed');assert.equal(result.bufferChanged,true);assert.equal(tracker.revertHistory.length,1);
-    assert.equal(disk(p),'changed\n');assert.equal(document(p).isDirty,true);
+    assert.equal(disk(p),'base\n');assert.equal(document(p).isDirty,true);
 });
 test('DT-09 old recovery cleanup cannot remove a new-session record with the same ID',async()=>{
     const p=file();seed(p,'base','changed');await scan(p);await tracker.revertBlock(p,tracker.getChangeBlocks(p)[0].blockId);
@@ -2880,14 +3312,23 @@ for(const firstBlock of [false,true]) for(const secondBlock of [false,true]) tes
     assert.equal(tracker.getOriginalContent(p),'old\n');assert.ok(pending(p));assert.equal(tracker.getOriginalContent(q),'new\n');
 });
 for(const undo of [false,true]) for(const replacement of ['file','symlink']) test(`DT-09 exclusive creation preserves concurrent ${replacement} (undo=${undo})`,async()=>{
-    const p=file();seed(p,'baseline','reviewed');await scan(p);
+    const target=file();fs.writeFileSync(target,'external bytes');
+    const p=file();
+    if (replacement === 'symlink') { requireWindowsSymlink(target, p); }
+    seed(p,'baseline','reviewed');await scan(p);
     if(undo)await tracker.prepareRevertRecord([tracker.createFileRevertItem(p)]);
     fs.unlinkSync(p);await scan(p);
     if(undo){tracker.revertHistory[0].items[0].after={exists:false,content:''};}
     const gate=pause(p,'publish');const operation=undo?tracker.undoLastRevert():tracker.revertFile(p);await gate.entered;
-    const target=file();fs.writeFileSync(target,'external bytes');
-    if(replacement==='symlink')fs.symlinkSync(target,p);else fs.writeFileSync(p,'external bytes');
-    gate.release();const raw=await operation;const result=undo?raw.results[0]:raw;
+    let raw;
+    try {
+        if (replacement === 'symlink') { fs.symlinkSync(target, p); }
+        else { fs.writeFileSync(p, 'external bytes'); }
+    } finally {
+        gate.release();
+        raw = await operation;
+    }
+    const result=undo?raw.results[0]:raw;
     assert.equal(result.status,'conflict');assert.equal(disk(p),'external bytes');assert.equal(disk(target),'external bytes');
     if(undo)assert.equal(tracker.revertHistory.length,1);else assert.ok(pending(p));
 });
@@ -3031,7 +3472,9 @@ test('AUDIT-7 Undo verifies saved contents and retains recovery on save particip
     const result=await op;assert.equal(result.succeeded,0);assert.equal(tracker.revertHistory.length,1);assert.equal(disk(p),'save participant output');
 });
 test('AUDIT-8 replacement symlink within workspace cannot redirect Revert',async()=>{
-    const p=file(),q=file();seed(p,'base','edit');fs.writeFileSync(q,'edit');await scan(p);fs.unlinkSync(p);fs.symlinkSync(q,p);await scan(p);
+    const p=file(),q=file();seed(p,'base','edit');fs.writeFileSync(q,'edit');
+    requireWindowsSymlink(q, p);
+    await scan(p);fs.unlinkSync(p);fs.symlinkSync(q,p);await scan(p);
     assert.equal(succeeded(await tracker.revertFile(p)),false);assert.equal(disk(q),'edit');
 });
 for(const entry of ['file','block','batch']) for(const phase of ['rename','copy','afterDelete']) test(`AUDIT-3 Keep ${entry} revalidates Git at ${phase}`,async()=>{
@@ -3067,7 +3510,9 @@ for(const kind of ['submodule','worktree']) test(`AUDIT-2 parent rebuild leaves 
     assert.equal(JSON.stringify(tracker.revertHistory),history);assert.equal(tracker.getGitPauseReason(q),undefined);
 });
 for(const entry of ['block','batch','undo']) for(const directoryLink of [false,true]) test(`AUDIT-8 ${entry} rejects internal ${directoryLink?'directory':'file'} symlink`,async()=>{
-    const dir=file('dir');fs.mkdirSync(dir);const p=path.join(dir,'p'),q=file();seed(p,'base\n','edit\n');fs.writeFileSync(q,'edit\n');await scan(p);
+    const dir=file('dir');fs.mkdirSync(dir);const p=path.join(dir,'p'),q=file();seed(p,'base\n','edit\n');fs.writeFileSync(q,'edit\n');
+    if (!directoryLink) { requireWindowsSymlink(q, p); }
+    await scan(p);
     if(entry==='undo')assert.ok(succeeded(await tracker.revertFile(p)));
     const token=tracker.getReviewToken(p),id=tracker.getChangeBlocks(p)[0]?.blockId;
     if(directoryLink){fs.unlinkSync(p);fs.rmdirSync(dir);const target=file('target-dir');fs.mkdirSync(target);fs.writeFileSync(path.join(target,'p'),entry==='undo'?'base\n':'edit\n');fs.symlinkSync(target,dir,process.platform==='win32'?'junction':'dir');}
@@ -6076,7 +6521,7 @@ registerPR12BoundedInvariants({
 
 registerKeepCountSnapshot({ test, root, file, seed, scan, getTracker: () => tracker });
 
-registerLargeFileReminders({ test, Uri, DiffTracker, vscode, file, document, pause, getTracker: () => tracker,
+registerLargeFileReminders({ test, Uri, DiffTracker, vscode, file, document, pause, requireWindowsSymlink, getTracker: () => tracker,
     setTracker: value => { tracker = value; }, setListedFiles: value => { listedFiles = value; } });
 
 registerIssue41AckRecovery({
@@ -6174,6 +6619,133 @@ registerNativeReviewInvariants({
     }
 });
 
+
+test('ISSUE-102 unconfigured text-only default admits LaTeX, BibTeX and extensionless text and skips disguised binary', async () => {
+    mixedResourceFixture = false;
+    const defaults = JSON.parse(fs.readFileSync('package.json','utf8')).contributes.configuration.properties;
+    assert.equal(defaults['diffTracker.onlyRecordReviewableText'].default, true);
+    assert.deepEqual(defaults['diffTracker.reviewableTextExtensions'].default, []);
+    for (const name of ['paper.tex', 'refs.bib', 'LICENSE', 'file.unidentified']) {
+        const p = file(name);
+        fs.writeFileSync(p, 'text\n');
+        await tracker.onExternalFileCreated(Uri.file(p));
+        assert.equal(pending(p)?.reviewKind, 'text', name);
+    }
+    for (const bytes of [Buffer.from([0, 1]), Buffer.concat([Buffer.alloc(9000, 65), Buffer.from([0])]),
+        Buffer.from([0xff, 0x41]), Buffer.from([0xef, 0xbb, 0xbf, 0x61])]) {
+        const p = file('disguised.txt');
+        fs.writeFileSync(p, bytes);
+        await tracker.onExternalFileCreated(Uri.file(p));
+        assert.equal(pending(p), undefined);
+        assert.ok(tracker.mayHaveSuppressedResource(p));
+    }
+});
+for (const route of ['scan','open','created','changed']) {
+    test(`ISSUE-102 editor associations, default contributions and safe suffix overrides on ${route}`, async () => {
+        mixedResourceFixture = false;
+        const oldExtensions = vscode.extensions;
+        vscode.extensions = { all: [{ packageJSON: { contributes: {
+            customEditors: [
+                { selector: [{ filenamePattern: '*.{svg,design}' }], priority: 'builtin' },
+                { selector: [{ filenamePattern: '*.table' }], priority: 'default' },
+                { selector: [{ filenamePattern: '*.md' }], priority: { textEditor: 'option', diffEditor: 'default' } },
+                { selector: [{ filenamePattern: '*.opt' }], priority: 'option' }
+            ],
+            notebooks: [{ selector: [{ filenamePattern: '*.ipynb' }] }]
+        } } }] };
+        vscodeExcludes = { editorAssociations: { '*.tex': 'default', '*-special.tex': 'custom.tex', '*.svg': 'default',
+            '*.data': 'custom.table', '*.opt': 'custom.opt' }, reviewableTextExtensions: ['.TABLE', 'safe.data'] };
+        const cases = [
+            ['a.tex', true], ['special.tex', false], ['notes.md', true], ['vector.svg', true],
+            ['image.design', false], ['UPPER.DESIGN', false], ['table.table', true], ['raw.data', false],
+            ['raw.safe.data', true], ['test.ipynb', false], ['picker.opt', false],
+            ['binary.table', false, Buffer.from([0,1])], ['locked.table', false, 'read-only', true]
+        ];
+        try {
+            for (const [name, allowed, bytes = 'text\n', locked] of cases) {
+                const p = file(name);
+                fs.writeFileSync(p, bytes);
+                if (locked) { vscodeExcludes.readonlyInclude = { '**/*locked.table': true }; }
+                if (route === 'scan') {
+                    tracker.snapshotInitialized = false;
+                    tracker.recordScannedBaseline(p, await tracker.readFileSnapshot(Uri.file(p)), 'workspace');
+                } else if (route === 'open') {
+                    tracker.snapshotInitialized = false;
+                    tracker.ensureSnapshotForDocument(document(p), true);
+                } else if (route === 'created') { await tracker.onExternalFileCreated(Uri.file(p)); }
+                else { await scan(p); }
+                assert.equal(tracker.mayHaveSuppressedResource(p), !allowed, name);
+                if (!allowed) {
+                    assert.equal(pending(p), undefined, name);
+                    assert.equal(tracker.fileSnapshots.has(p), false, name);
+                    assert.equal(tracker.opaqueBaselineFiles.has(p), false, name);
+                } else if (route !== 'changed') {
+                    assert.ok(tracker.fileSnapshots.has(p), name);
+                }
+            }
+        } finally { vscode.extensions = oldExtensions; }
+    });
+}
+for (const [version, builtin] of [['1.80.2', false], ['1.143.0', false], ['1.144.0', true], ['1.151.1', true]]) {
+    test(`ISSUE-102 media previews without extension selectors on VS Code ${version}`, async () => {
+        mixedResourceFixture = false;
+        const previousVersion = vscode.version;
+        const previousExtensions = vscode.extensions;
+        vscode.version = version;
+        vscode.extensions = { all: [] };
+        try {
+            const record = async (name, contents = '<svg/>\n') => {
+                const p = file(name);
+                fs.writeFileSync(p, contents);
+                await tracker.onExternalFileCreated(Uri.file(p));
+                return pending(p)?.reviewKind;
+            };
+            for (const name of ['vector.SVG', 'image.png', 'sound.oga', 'clip.webm']) {
+                assert.equal(await record(name), builtin ? undefined : 'text', name);
+            }
+            assert.equal(await record('vector.svg.txt'), 'text');
+            vscodeExcludes.editorAssociations = { '*.svg': 'default' };
+            assert.equal(await record('source.svg'), 'text');
+            vscodeExcludes.reviewableTextExtensions = ['.png'];
+            assert.equal(await record('source.png'), 'text');
+            assert.equal(await record('binary.png', Buffer.from([0, 1])), undefined);
+        } finally {
+            vscode.version = previousVersion;
+            vscode.extensions = previousExtensions;
+        }
+    });
+}
+test('ISSUE-102 a user opt-out and a saved mixed session retain their old pending reviews after upgrade', async () => {
+    mixedResourceFixture = false;
+    vscodeExcludes = { onlyRecordReviewableText: false, editorAssociations: { '*.data': 'special' } };
+    const text = file('legacy.data'), binary = file('legacy.txt'), storage = Uri.file(file('old-session'));
+    tracker.storageUri = storage;
+    seed(text, 'old', 'edited');
+    fs.writeFileSync(binary, Buffer.from([0,1]));
+    await scan(text);
+    await tracker.onExternalFileCreated(Uri.file(binary));
+    assert.equal(pending(binary)?.reviewKind, 'opaque');
+    assert.equal(pending(text)?.reviewKind, 'text');
+    assert.equal(await tracker.flushPendingPersistence(), true);
+    await tracker.dispose();
+    delete vscodeExcludes.onlyRecordReviewableText;
+    tracker = new DiffTracker(storage);
+    listedFiles = [Uri.file(text), Uri.file(binary)];
+    assert.equal(await tracker.restorePersistedState(), 'restored');
+    assert.equal(pending(text)?.currentContent, 'edited');
+    assert.equal(pending(binary)?.reviewKind, 'opaque');
+    assert.equal(tracker.getOriginalContent(text), 'old');
+    assert.equal(tracker.getReviewToken(binary), undefined);
+    const skipped = file('new.data');
+    fs.writeFileSync(skipped, 'first version');
+    await tracker.onExternalFileCreated(Uri.file(skipped));
+    assert.equal(pending(skipped), undefined);
+    vscodeExcludes.reviewableTextExtensions = ['.data'];
+    fs.writeFileSync(skipped, 'new version');
+    await tracker.onExternalFileCreated(Uri.file(skipped));
+    assert.equal(pending(skipped)?.reviewKind, 'unknown');
+    assert.equal(tracker.getReviewToken(skipped), undefined);
+});
 
 test('CONVENIENCE text filter suppresses new unsupported resources without per-file baselines', async()=>{
     vscodeExcludes={onlyRecordReviewableText:true};
@@ -6454,6 +7026,7 @@ for(const {name,run} of tests) {
     // top-level regressions isolated so a .gitignore created by one fixture
     // cannot alter a later fixture merely because they share the harness root.
     clearPriorPolicyArtifacts();
+    mixedResourceFixture = true;
     docs.length=0; watcherInstances.length=0; nativeDirectoryWatchers.length=0; faults.clear(); barriers.clear(); automationOnly=false;watchExclude=[];listedFiles=[];listedIgnores=[];vscodeExcludes={}; tracker=new DiffTracker();
     tracker.isRecording=true; tracker.externalWatcherEnabled=true; tracker.snapshotInitialized=true;
     try { await run(); console.log(`PASS ${name}`); }

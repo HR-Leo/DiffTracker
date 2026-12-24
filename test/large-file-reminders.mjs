@@ -300,6 +300,7 @@ export function registerLargeFileReminders(h) {
     }));
 
     test('LARGE-REMINDER archive preflight rejects a ledger-only path replaced by a symlink', () => fixture(async ctx => {
+        h.requireWindowsSymlink(ctx.sibling, ctx.target);
         const repoRoot = ctx.tracker.getWorkspaceRoots()[0];
         ctx.tracker.setBaselineGitContexts([{ repoRoot, kind: 'repository', headName: 'main',
             headCommit: 'a'.repeat(40), detached: false, inProgress: false }]);
@@ -492,27 +493,32 @@ export function registerLargeFileReminders(h) {
                 fs.mkdirSync(parent);
                 const target = path.join(parent, 'document.dat');
                 fs.writeFileSync(target, 'before');
+                const linkPath = linkKind === 'file' ? target : parent;
+                const linkType = linkKind === 'file' ? 'file' : 'dir';
+                h.requireWindowsSymlink(linkPath, linkPath, linkType);
                 const doc = document(target);
-                const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'difftracker-large-external-'));
-                const externalTarget = path.join(outside, 'document.dat');
-                fs.writeFileSync(externalTarget, ''); fs.truncateSync(externalTarget, limit + 1);
                 if (entry === 'document-change') {
                     tracker.fileSnapshots.set(target, 'before'); tracker.baselineExistingFiles.add(target);
                     tracker.updateTrackedDiff(target, 'pending text');
                 } else tracker.snapshotInitialized = false;
-                fs.unlinkSync(target);
-                if (linkKind === 'file') fs.symlinkSync(externalTarget, target, 'file');
-                else { fs.rmdirSync(parent); fs.symlinkSync(outside, parent, 'dir'); }
-                let textReads = 0, contentReads = 0, followingStats = 0;
+                const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'difftracker-large-external-'));
                 const stat = fs.statSync;
-                fs.statSync = (p, ...args) => {
-                    if (String(p) === target) followingStats++;
-                    return stat(p, ...args);
-                };
-                doc.getText = () => { textReads++; throw new Error('Rejected symlink document must not be read'); };
-                tracker.readLocalFileBytesBounded = async () => { contentReads++; throw new Error('Rejected symlink content must not be read'); };
-                tracker.fingerprintLocalFile = async () => { contentReads++; throw new Error('Rejected symlink content must not be hashed'); };
+                let linked = false;
                 try {
+                    const externalTarget = path.join(outside, 'document.dat');
+                    fs.writeFileSync(externalTarget, ''); fs.truncateSync(externalTarget, limit + 1);
+                    fs.unlinkSync(target);
+                    if (linkType === 'dir') { fs.rmdirSync(parent); }
+                    fs.symlinkSync(linkType === 'file' ? externalTarget : outside, linkPath, linkType);
+                    linked = true;
+                    let textReads = 0, contentReads = 0, followingStats = 0;
+                    fs.statSync = (p, ...args) => {
+                        if (String(p) === target) followingStats++;
+                        return stat(p, ...args);
+                    };
+                    doc.getText = () => { textReads++; throw new Error('Rejected symlink document must not be read'); };
+                    tracker.readLocalFileBytesBounded = async () => { contentReads++; throw new Error('Rejected symlink content must not be read'); };
+                    tracker.fingerprintLocalFile = async () => { contentReads++; throw new Error('Rejected symlink content must not be hashed'); };
                     if (entry === 'initial-open') tracker.ensureSnapshotForDocument(doc, true);
                     else tracker.processDocumentChange(doc);
                     assert.equal(tracker.largeFileReminders.has(target), false, 'external metadata must not become a reminder');
@@ -526,8 +532,8 @@ export function registerLargeFileReminders(h) {
                     assert.deepEqual(tracker.buildPersistedState()?.largeFileReminders ?? [], []);
                 } finally {
                     fs.statSync = stat;
-                    fs.unlinkSync(linkKind === 'file' ? target : parent);
-                    fs.rmSync(outside, { recursive: true, force: true });
+                    try { if (linked) { fs.unlinkSync(linkPath); } }
+                    finally { fs.rmSync(outside, { recursive: true, force: true }); }
                 }
             });
         }

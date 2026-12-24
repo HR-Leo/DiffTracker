@@ -125,14 +125,15 @@ export function registerStoppedReviewActions(h) {
         assert.equal(tracker.getOriginalContent(target), reviewed);
     });
 
-    test('STOP-ACTION successful partial Revert freezes only its authorized buffer result', async () => {
+    test('STOP-ACTION successful partial Revert freezes only its verified saved result', async () => {
         const { tracker, target } = await stoppedText();
         const result = await tracker.revertBlock(target, tracker.getChangeBlocks(target)[0].blockId);
         assert.equal(result.status, 'success', JSON.stringify(result));
         const doc = document(target);
         assert.equal(doc.getText(), 'first old\nmiddle\nlast new\n');
         assert.equal(pending(target)?.currentContent, doc.getText());
-        assert.equal(fs.readFileSync(target, 'utf8'), reviewed, 'partial Revert remains a buffer edit');
+        assert.equal(fs.readFileSync(target, 'utf8'), doc.getText());
+        assert.equal(doc.isDirty, false);
         const frozen = snapshot(tracker);
         doc.text = 'newer unrelated unsaved work\n'; doc.isDirty = true; doc.version++;
         tracker.processDocumentChange(doc);

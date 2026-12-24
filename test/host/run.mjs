@@ -8,6 +8,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { runTests as launchTests } from '@vscode/test-electron';
 import workspaceTrace from './workspace-trace.cjs';
+import reviewableTextHost from './suite/reviewable-text.test.cjs';
 
 const extensionDevelopmentPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const extensionTestsPath = path.join(extensionDevelopmentPath, 'test', 'host', 'suite', 'index.cjs');
@@ -52,7 +53,14 @@ try {
     mkdirSync(path.join(nativeUserDataPath, 'User'), { recursive: true });
     writeFileSync(path.join(nativeUserDataPath, 'User', 'settings.json'), JSON.stringify({
         'window.titleBarStyle': 'custom',
-        'window.menuStyle': 'custom'
+        'window.menuStyle': 'custom',
+        'diffTracker.onlyRecordReviewableText': false
+    }));
+    // Native fallback and the main recovery suite intentionally exercise
+    // opaque resources. The separate text-only profile tests factory defaults.
+    mkdirSync(path.join(userDataPath, 'User'), { recursive: true });
+    writeFileSync(path.join(userDataPath, 'User', 'settings.json'), JSON.stringify({
+        'diffTracker.onlyRecordReviewableText': false
     }));
     mkdirSync(workspacePath, { recursive: true });
     for (const [name, content] of [
@@ -182,6 +190,7 @@ try {
     const textOnlyWorkspace = path.join(tempRoot, 'text-only-workspace');
     const textOnlyUserData = path.join(tempRoot, 'text-only-user-data');
     mkdirSync(textOnlyWorkspace, { recursive: true });
+    reviewableTextHost.seedWorkspace(textOnlyWorkspace);
     await runTests({
         ...hostOptions,
         launchArgs: hostOptions.launchArgs.map((argument, index) => index === 0 ? textOnlyWorkspace :
@@ -252,7 +261,7 @@ try {
         ...hostOptions,
         extensionTestsEnv: { ...hostOptions.extensionTestsEnv, DIFF_TRACKER_HOST_PHASE: 'prepare' }
     };
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'linux') {
         // The direct-tracker suites use their own storage and mutate workspace
         // membership and watcher hooks. Give them a separate process and two
         // offline fixture roots, not a concurrent tracker in the recording Host.
@@ -294,7 +303,7 @@ try {
         ]);
         const failures = results.filter(result => result.status === 'rejected');
         if (failures.length) {
-            throw new AggregateError(failures.map(result => result.reason), 'Windows Extension Host scenario failed');
+            throw new AggregateError(failures.map(result => result.reason), 'Parallel Extension Host scenario failed');
         }
     } else {
         await runTests(prepare);

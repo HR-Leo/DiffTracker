@@ -163,6 +163,7 @@ test('S4 stopped cleanup removes the folder setting when no unrelated exclusions
 });
 
 test('S4 settings are seeded after Native exits and restores its files, before the prepare Host launches', () => {
+    const separateCoverage = process.platform === 'win32' || process.platform === 'linux';
     // Load the unchanged launcher with only its external runTests boundary
     // replaced. No VS Code process starts, and no source text is rewritten.
     const asModule = source => `data:text/javascript,${encodeURIComponent(source)}`;
@@ -201,7 +202,11 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 assert.equal(fs.readFileSync(path.join(workspace,'watched.txt'),'utf8'),'baseline\\n');
             } else if (phase === 'reviewable-text') {
                 assert.equal(path.resolve(options.launchArgs[0]), path.resolve(workspace));
-                assert.deepEqual(fs.readdirSync(workspace), [], 'text-only confirmation needs an isolated workspace');
+                assert.equal(fs.existsSync(settings), false, 'the default scope must be unconfigured');
+                assert.equal(fs.existsSync(path.join(workspace, 'watched.txt')), false, 'text-only workspace is isolated');
+                assert.equal(fs.readFileSync(path.join(workspace, 'manuscript.tex'), 'utf8'), '\\\\section{Test}\\n');
+                assert.deepEqual(fs.readFileSync(path.join(workspace, 'hidden-binary.txt')), Buffer.from([65, 0, 66]));
+                assert.equal(fs.readFileSync(path.join(workspace, '__pycache__', 'record.txt'), 'utf8'), 'cache fixture\\n');
                 assert.ok(options.launchArgs.some(value=>value.includes('text-only-user-data')),
                     'text-only confirmation needs a fresh host profile');
             } else if (phase === 'lifecycle-diagnostics') {
@@ -231,7 +236,7 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                     'An actual recorded before-image\\n', 'the deletion before-image must be seeded before the Host starts');
                 assert.ok(options.launchArgs.some(value => value.includes('review-comments-user-data')));
             } else if (phase === 'coverage') {
-                assert.equal(process.platform, 'win32');
+                assert.ok(${separateCoverage}, 'this platform uses an isolated coverage Host');
                 assert.equal(storage, undefined, 'coverage must not own restart storage');
                 assert.equal(path.basename(workspace), 'workspace 中文');
                 assert.equal(fs.statSync(target).isDirectory(), true, 'preserve the empty watcher target');
@@ -251,7 +256,8 @@ test('S4 settings are seeded after Native exits and restores its files, before t
                 assert.ok(coverageExit, 'both Hosts must be launched before either is awaited');
                 assert.equal(fs.existsSync(coverageExit), false, 'coverage has not exited yet');
             } else if (phase === 'prepare') {
-                if (process.platform === 'win32') {
+                if (${separateCoverage}) {
+                    assert.ok(coverage, 'the independent coverage Host must also run');
                     const other = coverage.extensionTestsEnv;
                     assert.equal(env.DIFF_TRACKER_HOST_DEADLINE, other.DIFF_TRACKER_HOST_DEADLINE);
                     assert.notEqual(workspace, other.DIFF_TRACKER_HOST_WORKSPACE);
@@ -306,10 +312,10 @@ test('S4 settings are seeded after Native exits and restores its files, before t
     assert.equal(result.status, 0, `${result.error ?? ''}\n${result.stdout}\n${result.stderr}`);
     assert.deepEqual(result.stdout.match(/FIXTURE-PHASE [\w-]+/g), [
         'FIXTURE-PHASE native', 'FIXTURE-PHASE scope-settings', 'FIXTURE-PHASE reviewable-text', 'FIXTURE-PHASE lifecycle-diagnostics', 'FIXTURE-PHASE restore-recreate', 'FIXTURE-PHASE review-comments',
-        ...(process.platform === 'win32' ? ['FIXTURE-PHASE coverage'] : []),
+        ...(separateCoverage ? ['FIXTURE-PHASE coverage'] : []),
         'FIXTURE-PHASE prepare', 'FIXTURE-PHASE restore'
     ]);
-    if (process.platform === 'win32') {
+    if (separateCoverage) {
         const failed = launch({ ...process.env, DT_FIXTURE_FAIL_COVERAGE: '1' });
         assert.equal(failed.status, 1, failed.stderr);
         assert.match(failed.stderr, /coverage failed deliberately/);

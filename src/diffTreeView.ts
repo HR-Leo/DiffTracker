@@ -1,15 +1,8 @@
 import { localizeReason, t, tr } from './l10n';
-import * as path from 'path';
 import * as vscode from 'vscode';
-import { displayFileName, workspaceDisplayParts } from './utils/displayPath';
+import { displayFileName } from './utils/displayPath';
+import { ReviewDirectory, reviewDisplayParts, reviewTree } from './utils/reviewOrder';
 import { DiffTracker, FileDiff, LargeFileReminderToken, OpaqueReviewToken, ReviewKind, ReviewToken, UnknownReviewToken, SubtreeCoverageDiagnostic } from './diffTracker';
-
-interface DirNode {
-    exclusionPath?: string;
-    name: string;
-    childrenDirs: Map<string, DirNode>;
-    files: FileDiff[];
-}
 
 export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, vscode.Disposable {
     private _onDidChangeTreeData = new vscode.EventEmitter<TreeItem | undefined | null | void>();
@@ -107,18 +100,7 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
                 items.push(reset);
             }
 
-            const rootNode: DirNode = {
-                name: '',
-                childrenDirs: new Map<string, DirNode>(),
-                files: []
-            };
-
-            for (const change of changes) {
-                const relativePath = this.toWorkspaceRelative(change.filePath);
-                this.insertFileIntoTree(rootNode, relativePath, change);
-            }
-
-            items.push(...this.buildTreeItemsFromNode(rootNode, true));
+            items.push(...this.buildTreeItemsFromNode(reviewTree(changes)));
         } else if (element.children) {
             return Promise.resolve(element.children);
         }
@@ -134,7 +116,7 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
         item.tooltip = t('Some monitored directories do not have complete observation coverage. Expand for details or open monitoring scope management.');
 
         item.children = diagnostics.map(diagnostic => {
-            const relative = this.toWorkspaceRelative(diagnostic.targetPath).join('/');
+            const relative = reviewDisplayParts(diagnostic.targetPath).join('/');
             const child = new TreeItem(relative || displayFileName(diagnostic.targetPath), vscode.TreeItemCollapsibleState.None);
             child.iconPath = new vscode.ThemeIcon('warning');
             // A quick exclusion would be refused until the saved request is resolved.
@@ -288,52 +270,10 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
         return lines.join('');
     }
 
-    private toWorkspaceRelative(filePath: string): string[] {
-        const workspaceFolder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(filePath));
-        return workspaceDisplayParts(
-            filePath,
-            workspaceFolder && { fsPath: workspaceFolder.uri.fsPath, name: workspaceFolder.name },
-            (vscode.workspace.workspaceFolders?.length ?? 0) > 1
-        );
-    }
-
-    private insertFileIntoTree(rootNode: DirNode, parts: string[], fileDiff: FileDiff): void {
-        if (parts.length === 0) {
-            rootNode.files.push(fileDiff);
-            return;
-        }
-
-        let current = rootNode;
-        for (let i = 0; i < parts.length - 1; i++) {
-            const dirName = parts[i];
-            let next = current.childrenDirs.get(dirName);
-            if (!next) {
-                next = {
-                    name: dirName,
-                    exclusionPath: path.resolve(fileDiff.filePath, ...Array(parts.length - 1 - i).fill('..')),
-                    childrenDirs: new Map<string, DirNode>(),
-                    files: []
-                };
-                current.childrenDirs.set(dirName, next);
-            }
-            const physicalPath = path.resolve(fileDiff.filePath, ...Array(parts.length - 1 - i).fill('..'));
-            if (next.exclusionPath !== physicalPath) { next.exclusionPath = undefined; }
-            current = next;
-        }
-
-        current.files.push(fileDiff);
-    }
-
-    private buildTreeItemsFromNode(node: DirNode, isRoot = false): TreeItem[] {
+    private buildTreeItemsFromNode(node: ReviewDirectory): TreeItem[] {
         const items: TreeItem[] = [];
 
-        const sortedDirNames = [...node.childrenDirs.keys()].sort((a, b) => a.localeCompare(b));
-        for (const dirName of sortedDirNames) {
-            const childNode = node.childrenDirs.get(dirName);
-            if (!childNode) {
-                continue;
-            }
-
+        for (const childNode of node.childrenDirs.values()) {
             const dirItem = new TreeItem(childNode.name, vscode.TreeItemCollapsibleState.Expanded);
             dirItem.iconPath = new vscode.ThemeIcon('folder');
             dirItem.exclusionPath = childNode.exclusionPath;
@@ -357,21 +297,14 @@ export class DiffTreeDataProvider implements vscode.TreeDataProvider<TreeItem>, 
             items.push(dirItem);
         }
 
-        const sortedFiles = [...node.files].sort((a, b) =>
-            a.fileName.localeCompare(b.fileName) || a.filePath.localeCompare(b.filePath)
-        );
-        for (const file of sortedFiles) {
+        for (const file of node.files) {
             items.push(this.createFileItem(file));
-        }
-
-        if (isRoot) {
-            return items;
         }
 
         return items;
     }
 
-    private countFilesInNode(node: DirNode): number {
+    private countFilesInNode(node: ReviewDirectory): number {
         let count = node.files.length;
         for (const childNode of node.childrenDirs.values()) {
             count += this.countFilesInNode(childNode);

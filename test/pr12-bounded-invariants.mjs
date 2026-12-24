@@ -725,16 +725,26 @@ export function registerPR12BoundedInvariants(h) {
         assert.equal(tracker.getBaselineState(),'building');
     }));
 
+    function budgetForCleanScan(tracker, candidate) {
+        // The two fixture paths occur in three arrays. A fixed allowance can
+        // reject a long temporary path before the late evidence is injected.
+        const state = tracker.buildPersistedState();
+        state.scanCoverage = tracker.ignoreFingerprint;
+        for (const target of [candidate, path.join(path.dirname(candidate), 'ProbeName')]) {
+            state.fileSnapshots.push([target, fs.readFileSync(target, 'utf8')]);
+            state.fileModes.push([target, fs.statSync(target).mode & 0o777]);
+            state.baselineExistingFiles.push(target);
+        }
+        tracker.maxPersistedBytes = Buffer.byteLength(JSON.stringify(state), 'utf8');
+    }
+
     test('PR12 AUDIT Whole Workspace Start reconciles watcher evidence after the final yield',()=>fixture(async({tracker,dir})=>{
         const candidate=path.join(dir,'final-yield-candidate.txt');
         const late=path.join(dir,'final-yield-late.txt');
         fs.writeFileSync(candidate,'candidate baseline');
         tracker.snapshotInitialized=false;tracker.baselineBuilding=true;
         await tracker.refreshIgnoreMatchers();
-        const state=tracker.buildPersistedState();
-        state.scanCoverage=tracker.ignoreFingerprint;
-        const baseBytes=Buffer.byteLength(JSON.stringify(state),'utf8');
-        tracker.maxPersistedBytes=baseBytes+900;
+        budgetForCleanScan(tracker, candidate);
 
         const originalYield=tracker.yieldToEventLoop.bind(tracker);
         let injected=false;
@@ -766,10 +776,7 @@ export function registerPR12BoundedInvariants(h) {
         fs.writeFileSync(candidate,'candidate');
         tracker.snapshotInitialized=false;tracker.baselineBuilding=true;
         await tracker.refreshIgnoreMatchers();
-        const state=tracker.buildPersistedState();
-        state.scanCoverage=tracker.ignoreFingerprint;
-        const baseBytes=Buffer.byteLength(JSON.stringify(state),'utf8');
-        tracker.maxPersistedBytes=baseBytes+900;
+        budgetForCleanScan(tracker, candidate);
 
         const originalProcess=tracker.processPendingExternalChanges.bind(tracker);
         let injected=false;
@@ -799,10 +806,7 @@ export function registerPR12BoundedInvariants(h) {
         fs.writeFileSync(candidate,'candidate baseline');
         tracker.snapshotInitialized=false;tracker.baselineBuilding=true;
         await tracker.refreshIgnoreMatchers();
-        const state=tracker.buildPersistedState();
-        state.scanCoverage=tracker.ignoreFingerprint;
-        const baseBytes=Buffer.byteLength(JSON.stringify(state),'utf8');
-        tracker.maxPersistedBytes=baseBytes+900;
+        budgetForCleanScan(tracker, candidate);
 
         const originalProcess=tracker.processPendingExternalChanges.bind(tracker);
         const originalFlush=tracker.flushPersistState.bind(tracker);

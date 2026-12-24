@@ -1,10 +1,13 @@
 import { t, tr } from './l10n';
 import * as vscode from 'vscode';
 import * as Diff from 'diff';
-import { DiffTracker } from './diffTracker';
+import { DiffTracker, InlineDiffView, ReviewToken } from './diffTracker';
 import { toTrackedFilePath } from './utils/inlineDiffUri';
 
 export class DecorationManager {
+    private readonly displayedInline = new WeakMap<vscode.TextDocument, {
+        version: number; view: InlineDiffView; token: ReviewToken
+    }>();
     private addedDecorationType: vscode.TextEditorDecorationType;
     private deletedDecorationType: vscode.TextEditorDecorationType;
     private modifiedDecorationType: vscode.TextEditorDecorationType;
@@ -245,6 +248,7 @@ export class DecorationManager {
     }
 
     public clearDecorations(editor: vscode.TextEditor) {
+        this.displayedInline.delete(editor.document);
         editor.setDecorations(this.addedDecorationType, []);
         editor.setDecorations(this.deletedDecorationType, []);
         editor.setDecorations(this.modifiedDecorationType, []);
@@ -268,8 +272,18 @@ export class DecorationManager {
         this.wordRemovedDecorationType.dispose();
     }
 
+    public isInlineReviewDisplayed(document: vscode.TextDocument, view: InlineDiffView, token: ReviewToken): boolean {
+        const displayed = this.displayedInline.get(document);
+        return !!displayed && displayed.version === document.version && displayed.view === view &&
+            displayed.token.epoch === token.epoch && displayed.token.filePath === token.filePath &&
+            displayed.token.baselineRevision === token.baselineRevision &&
+            displayed.token.currentRevision === token.currentRevision &&
+            displayed.token.keepGitContextSignature === token.keepGitContextSignature;
+    }
+
     private updateInlineDecorations(editor: vscode.TextEditor) {
         const filePath = toTrackedFilePath(editor.document.uri.fsPath);
+        this.displayedInline.delete(editor.document);
 
         let inlineView = this.diffTracker.getInlineView(filePath);
         if (!inlineView) {
@@ -281,7 +295,7 @@ export class DecorationManager {
                 );
             }
         }
-        if (!inlineView) {
+        if (!inlineView || inlineView.content !== editor.document.getText().replace(/\r\n/g, '\n')) {
             this.clearDecorations(editor);
             return;
         }
@@ -387,6 +401,12 @@ export class DecorationManager {
         editor.setDecorations(this.modifiedDecorationType, []);
         editor.setDecorations(this.wordAddedDecorationType, wordAddedRanges);
         editor.setDecorations(this.wordRemovedDecorationType, wordRemovedRanges);
+        // The virtual document can retain its text and version even when a
+        // deleted line becomes unchanged. Bind actions to the styled projection.
+        const token = this.diffTracker.getReviewToken(filePath);
+        if (token) {
+            this.displayedInline.set(editor.document, { version: editor.document.version, view: inlineView, token });
+        }
     }
 
     private isEditorInDiffView(editor: vscode.TextEditor): boolean {

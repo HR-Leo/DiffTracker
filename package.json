@@ -166,6 +166,17 @@
           "scope": "window",
           "description": "%setting.webviewExpandUnchanged.description%"
         },
+        "diffTracker.ignoredCacheDirectories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+          },
+          "uniqueItems": true,
+          "default": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
+          "scope": "window",
+          "description": "%setting.ignoredCacheDirectories.description%"
+        },
         "diffTracker.watchExclude": {
           "type": "array",
           "default": [],
@@ -287,9 +298,26 @@
         },
         "diffTracker.onlyRecordReviewableText": {
           "type": "boolean",
-          "default": false,
+          "default": true,
           "scope": "window",
           "description": "%setting.onlyRecordReviewableText.description%"
+        },
+        "diffTracker.reviewableTextExtensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\.?[\\w+-]+(?:\\.[\\w+-]+)*$"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "scope": "resource",
+          "description": "%setting.reviewableTextExtensions.description%"
+        },
+        "diffTracker.autoRevealNextChange": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "%setting.autoRevealNextChange.description%"
         },
         "diffTracker.autoOpenNextPendingFile": {
           "type": "boolean",
@@ -325,12 +353,6 @@
       {
         "command": "diffTracker.comments.cancelEdit",
         "title": "%command.comments.cancelEdit%"
-      },
-      {
-        "command": "diffTracker.comments.enableAgentIntegration",
-        "title": "%command.comments.enableAgentIntegration%",
-        "category": "Code Diff Tracker",
-        "icon": "$(plug)"
       },
       {
         "command": "diffTracker.comments.copyInstructions",
@@ -437,6 +459,12 @@
       {
         "command": "diffTracker.undoLastRevert",
         "title": "%command.undoLastRevert%",
+        "category": "Code Diff Tracker",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "diffTracker.undoLastKeep",
+        "title": "%command.undoLastKeep%",
         "category": "Code Diff Tracker",
         "icon": "$(discard)"
       },
@@ -933,11 +961,6 @@
       ],
       "view/title": [
         {
-          "command": "diffTracker.comments.enableAgentIntegration",
-          "when": "view == diffTracker.commentsView && isWorkspaceTrusted",
-          "group": "navigation@0"
-        },
-        {
           "command": "diffTracker.comments.copyInstructions",
           "when": "view == diffTracker.commentsView",
           "group": "navigation@1"
@@ -1056,7 +1079,6 @@
         { "command": "diffTracker.comments.filter", "when": "workspaceFolderCount > 0 && isWorkspaceTrusted" },
         { "command": "diffTracker.comments.refresh", "when": "workspaceFolderCount > 0 && isWorkspaceTrusted" },
         { "command": "diffTracker.comments.copyInstructions", "when": "workspaceFolderCount > 0 && isWorkspaceTrusted" },
-        { "command": "diffTracker.comments.enableAgentIntegration", "when": "workspaceFolderCount > 0 && isWorkspaceTrusted" },
         {
           "command": "diffTracker.nativeReview.openFromQuickDiff",
           "when": "false"
@@ -1080,6 +1102,12 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "diffTracker.undoKeepInEditor",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "editorTextFocus && resourceScheme == file && resourcePath in diffTracker.undoKeepPaths && !activeEditorIsDirty && !editorReadonly && !inSnippetMode && !suggestWidgetVisible && !renameInputVisible"
+      },
       {
         "command": "diffTracker.comments.add",
         "key": "alt+c",

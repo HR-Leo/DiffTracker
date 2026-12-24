@@ -33,7 +33,13 @@ export function registerDirectoryPublicationSafety(h,fixture){
         test(`DIRECTORY-PUBLICATION ${boundary} replace=${replace}`,()=>fixture(async context=>{
             let tracker=context.tracker;const seeded=await seed(tracker,context.dir),{root,known,historical,children}=seeded;
             const storage=tracker.storageUri;
-            const gate=pause(path.join(storage.fsPath,boundary==='copy'?'session-state.json':'session-state.tmp.json'),boundary);
+            // A slow scan may persist the initial directory gap before the child
+            // batch. Intercept the first candidate containing any child instead.
+            const source = path.join(storage.fsPath, boundary === 'copy' ? 'session-state.json' : 'session-state.tmp.json');
+            const gate = pause(source, boundary, bytes => {
+                const candidate = JSON.parse(Buffer.from(bytes ?? fs.readFileSync(source)).toString('utf8'));
+                return candidate.fileSnapshots.some(([target]) => children.includes(target));
+            });
             const operation=tracker.onExternalFileCreatedEvent(Uri.file(root));
             try{
                 await bounded(gate.entered);
